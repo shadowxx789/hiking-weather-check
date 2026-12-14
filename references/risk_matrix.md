@@ -32,11 +32,21 @@
 | **雷暴** | WMO 天气码 $\ge 95$；或 `CAPE >= 800 J/kg` 且小时降水 $\ge 0.5\text{ mm/h}$ | 一票否决，山地最快致死因子 |
 | **极端阵风** | 常规路线阵风 $\ge 20.0\text{ m/s}$；重装或高海拔（$> 3500\text{ m}$）阵风 $\ge 17.2\text{ m/s}$；或对应气压层高空风 $\ge 22.0\text{ m/s}$ 且地面阵风 $\ge 14.0\text{ m/s}$ | 7–8 级以上暴露山脊易失衡，背包成风帆 |
 | **强失温叠加** | 气温 $0\text{–}10^\circ\text{C}$ 同时降水 $\ge 1.5\text{ mm/h}$ 且阵风 $\ge 12.0\text{ m/s}$；或最坏体感 $\le -15^\circ\text{C}$（$> 3500\text{ m}$ 为 $\le -12^\circ\text{C}$） | 湿冷大风与极寒是山地失温主因 |
-| **导航物理失效** | 能见度 $< 200\text{ m}$ | 离线轨迹无法替代脚下地形与断崖辨识 |
+| **导航物理失效** | 能见度 $< 200\text{ m}$（单模型规则见下） | 离线轨迹无法替代脚下地形与断崖辨识 |
 | **暴雨山洪** | 行程窗口最坏累计降水 $\ge 40\text{ mm}$ | 溪流暴涨、塌方与失温三重叠加 |
 | **营地夜间极端** | `heavy_camp` 营地 20:00–07:00 最低温 $\le -15^\circ\text{C}$，或阵风 $\ge 15.0\text{ m/s}$，或降雪 $\ge 10\text{ cm}$ | 超出常规三季重装帐篷与睡袋安全边界 |
 
 ---
+
+### 单模型字段不能单独触发红线
+
+`visibility`（GFS/CMA）、`cape`（四家有值，但雷暴判据常只有一家越线时需同规则）、`freezing_level_height`（GFS/ICON）在多模型下常只有两家给值。规则：
+
+- 该字段有值模型 $\le 2$ 家，且越过红线阈值的只有 1 家：不写入 `safety_override_alerts`，改打黄灯标签（`LOW_VISIBILITY_SINGLE_MODEL` / `CONVECTIVE_SINGLE_MODEL`），并在 `single_model_alerts` 写明是哪家、其余模型读数。
+- $\ge 2$ 家同时越线：照常触发红线。
+- 有值模型 $\ge 3$ 家的字段：维持「最坏值越线即红线」。
+
+依据：2026-12 的几次实测中，能见度红线全部由 GFS 单家触发（例如某条轨迹 7 个节点全部报红，GFS 给 20–120 m，同时段 CMA 多为 3.8–30 km）。「GFS 降水天能见度偏低」目前只是这几次观察，未用实况或历史数据核对，不能当作已证实的模型偏差。
 
 ## 四、基线预警阈值（`flags`）
 
@@ -50,7 +60,10 @@
 | `MUD_RISK` | 过去 48h 累计降水 $\ge \text{profile.mud\_precip\_48h\_mm}$（默认 15 mm）且未持续封冻 | 泥泞湿滑，防滑鞋 + 登山杖 + 雪套，耗时上浮 |
 | `WHITEOUT_POSSIBLE` | 低云量 $\ge 75\%$（`solo` 为 $\ge 65\%$）且云底 LCL 接近海拔 | 离线轨迹 + 指北针，不散队 |
 | `LOW_VISIBILITY` | 能见度 $< 1000\text{ m}$（样本少时结合低云与湿度交叉判断） | 导航三件套齐备方可出行 |
-| `MODERATE_PRECIP` | 窗口最坏累计降水 $\ge 15\text{ mm}$ | 雨裤 + 防雨罩 + 涉水段评估 |
+| `LOW_VISIBILITY_SINGLE_MODEL` | 能见度 $< 200\text{ m}$ 但只有 1 家有值模型越线（见上） | 黄灯；报告注明单模型 + 另一家读数，导航三件套齐备 |
+| `CONVECTIVE_SINGLE_MODEL` | `CAPE >= 800 J/kg` 且降水 $\ge 0.5\text{ mm/h}$ 只有 1 家越线、且该字段有值 $\le 2$ 家 | 黄灯；避开午后暴露山脊 |
+| `FREEZING_PRECIP` | 任一模型 WMO 天气码 56/57（冻毛毛雨）或 66/67（冻雨）；同时计入 `ICE_RISK` | 窗口里 `freezing_precip` 列出哪家、几点；进入该路段**之前**穿好冰爪 |
+| `MODERATE_PRECIP` | 窗口最坏累计降水（`precip_window_mm`）$\ge 15\text{ mm}$ | 雨裤 + 防雨罩 + 涉水段评估 |
 | `LOW_MODEL_AGREEMENT` | 模型一致性 `LOW`（气温跨度 $\ge 5^\circ\text{C}$、阵风跨度 $\ge 6\text{ m/s}$、降水概率跨度 $\ge 40\%$ 或降水量跨度 $\ge 5\text{ mm}$） | 预报不确定性高，临行前 12 小时必须复跑 |
 | `POST_MIDPOINT_SPREAD` | `loop` 或 `traverse` 后半程模型一致性为 `MEDIUM` 或 `LOW` | 严格执行折返临界点检查，切勿赌后半程转好 |
 
@@ -73,10 +86,26 @@
 
 ---
 
+## 五点五、积雪配速修正
+
+`route` 按 `past_48h_ground.snowfall_cm` 再乘一层配速系数，最晚折返时间与日落余量随之重算：
+
+| 前 48 h 降雪 | ETA 倍率 |
+| :--- | :--- |
+| $< 5\text{ cm}$ | $\times 1.00$ |
+| $5\text{–}10\text{ cm}$ | $\times 1.10$ |
+| $10\text{–}20\text{ cm}$ | $\times 1.25$ |
+| $\ge 20\text{ cm}$ | $\times 1.40$ |
+
+系数是 2026-12-14 规格评审时给的暂定值，尚未用雪天实测轨迹校准。`--no-snow-pace` 关闭修正，此时报告须注明「未计入积雪减速」。
+
+出行日距今 $\ge 2$ 天时，「过去 48 h」窗口大部分是预报值：`past_48h_ground.observed_ratio` 给出已发生小时的占比，`is_forecast` 为真时报告写成「行前 48 h（预报）」。
+
 ## 六、多模型聚合与空值降级
 
 - **默认模型**：`ecmwf_ifs025`、`gfs_seamless`、`icon_seamless`、`cma_grapes_global`。
-- **中位数 vs. 最坏值**：常规预期用中位数（`median`），风控判定一律用最坏值（`worst_case`），不用平均数掩盖单家极端预报。
+- **中位数 vs. 最坏值**：常规预期用中位数（`median`），风控判定一律用最坏值（`worst_case`），不用平均数掩盖单家极端预报。单模型字段的红线例外见第三节。
+- **窗口降水口径**：`median.precip_window_mm` / `worst_case.precip_window_mm` 是节点到达前后各 1 h（起点为出发后 2 h）的逐模型累计值，分别取中位数和最湿的一家。全天逐小时逐模型降水在 `precip_timeline`。
 - **高空风位置**：`850hPa` / `700hPa` / `600hPa` 风速只进入 `worst_case.upper_wind_ms`，不混入地面中位数。
 - **样本少标记**：`freezing_level_height`（仅 GFS/ICON 有值）与 `visibility`（仅 GFS/CMA 有值）只有两家模型时，脚本在 `low_sample_fields` 中标注，提醒样本偏少。
 - **空值降级**：若全部模型缺失 `freezing_level_height`，按标准直减率 $0.65^\circ\text{C}/100\text{ m}$ 估算冻结高度并标注 `freezing_level_est_m`。

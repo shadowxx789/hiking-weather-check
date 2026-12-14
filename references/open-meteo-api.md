@@ -58,6 +58,30 @@ done
 - `cma_grapes_global`（中国气象局）、气压层 `temperature_850hPa` / `wind_speed_700hPa`、`past_days=2` 均可用。
 - 新增字段或模型前，先用一条 curl 拉 `forecast_days=1` 并打印每个键的非空计数，再写聚合代码。
 
+## 逐模型拆解
+
+`route` 输出的 `precip_timeline`（`spot` 为 `segments.*.precip`）已经按小时列出四家的降水、概率、降雪、天气码和相态，`single_model_alerts` 已写明单模型红线是哪家触发的。正常出报告不需要再翻缓存。
+
+需要看其他字段（如逐模型能见度）时，原始响应缓存在 `~/.config/hiking-weather-check/cache/forecast/*.json`（DEM 高程列表单独放在 `cache/dem/`，不会混进来）。按 mtime 取最新几份；每个航点海拔一份，用 `elevation` 键去重：
+
+```bash
+cd ~/.config/hiking-weather-check/cache/forecast && python3 - <<'EOF'
+import json,glob,os
+D='2026-12-17'; ms=['ecmwf_ifs025','gfs_seamless','icon_seamless','cma_grapes_global']; seen=set()
+for f in sorted(glob.glob('*.json'),key=os.path.getmtime)[-8:]:
+    x=json.load(open(f)); x=x[0] if isinstance(x,list) else x
+    h=x.get('hourly',{}); t=h.get('time',[]); e=x.get('elevation')
+    if e in seen or 'precipitation_gfs_seamless' not in h: continue
+    seen.add(e); print('== ele',e)
+    for i,tt in enumerate(t):
+        if tt.startswith(D) and 6<=int(tt[11:13])<=17:
+            g=lambda k:[h.get(f'{k}_{m}',[None]*len(t))[i] for m in ms]
+            print(tt[11:16],'P',g('precipitation'),'prob',g('precipitation_probability'),'snow',g('snowfall'),'wmo',g('weather_code'),'vis',g('visibility'))
+EOF
+```
+
+`precipitation_probability` 对 CMA 为 null。
+
 ## 多点批量
 
 `latitude` `longitude` `elevation` 都可传逗号分隔列表，一次 GET 返回一个 JSON **数组**（每点一个对象，顺序与输入一致）。航点评估用一次请求，不要逐点请求。

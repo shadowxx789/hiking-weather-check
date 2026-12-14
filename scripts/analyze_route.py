@@ -75,6 +75,31 @@ DEFAULT_PROFILE = {
     "mud_precip_48h_mm": 15.0,
 }
 
+MODEL_SHORT = {
+    "ecmwf_ifs025": "ECMWF",
+    "gfs_seamless": "GFS",
+    "icon_seamless": "ICON",
+    "cma_grapes_global": "CMA",
+}
+
+# A model "reports precipitation" in an hour when it gives >= this many mm/h
+PRECIP_REPORT_MM_H = 0.1
+FREEZING_DRIZZLE_WMO = (56, 57)
+FREEZING_RAIN_WMO = (66, 67)
+SNOW_WMO = (71, 73, 75, 77, 85, 86)
+PHASE_CN = {
+    "rain": "雨",
+    "snow": "雪",
+    "freezing_drizzle": "冻毛毛雨",
+    "freezing_rain": "冻雨",
+    "mixed": "雨夹雪",
+}
+
+# Snow-cover pace tiers: (min past-48h snowfall cm, ETA multiplier).
+# Provisional defaults from the 2026-12-14 spec review; confirm with the user or
+# calibrate after a snowy hike before treating them as personal values.
+SNOW_PACE_TIERS = [(20.0, 1.4), (10.0, 1.25), (5.0, 1.1)]
+
 DEFAULT_CONFIG_DIR = os.path.expanduser("~/.config/hiking-weather-check")
 CACHE_TTL_SEC = 7200       # 2 hours for forecast cache
 DEM_CACHE_TTL_SEC = 86400  # 24 hours for static DEM elevation cache
@@ -88,6 +113,44 @@ _GCJ_EE = 0.00669342162296594323
 _DIRECTION_WPT_RE = re.compile(
     r"^(左转|右转|直行|岔路|三岔|四岔|路口|上坡|下坡|起点|终点|打卡|标记|\d+)$"
 )
+# Action / instruction style names ("这里要右转了", "注意脚下") are not place names
+_ACTION_WPT_RE = re.compile(
+    r"(转|注意|这里|小心|前方|别走|不要|提示)"
+)
+
+# Gear inventory keys used by gear_checklist[].needs and profile.md three-state lines.
+# Each key maps to aliases accepted as the item name in profile.md.
+GEAR_ALIASES = {
+    "速干内层": ["内层", "排汗内层"],
+    "保暖中层": ["中层", "抓绒", "行进保暖层"],
+    "羽绒服": ["羽绒", "静态保暖层"],
+    "硬壳": ["冲锋衣", "防风防水硬壳"],
+    "雨裤": ["冲锋裤"],
+    "备用干衣袜": ["备用干内层", "备用袜"],
+    "防水防滑鞋": ["徒步鞋", "登山鞋", "鞋"],
+    "普通手套": [],
+    "防风手套": ["防水手套", "防风防水手套"],
+    "保暖帽": ["帽子"],
+    "墨镜": ["太阳镜"],
+    "防风镜": ["雪镜"],
+    "保温杯": [],
+    "防雨罩": ["背包防雨罩"],
+    "冰爪": [],
+    "雪套": [],
+    "登山杖": [],
+    "头灯": [],
+    "充电宝": ["备用电源", "备用电池"],
+    "离线导航": ["离线轨迹"],
+    "指北针": ["指南针"],
+    "哨子": ["救生哨"],
+    "保温毯": ["急救毯"],
+    "急救包": [],
+    "帐篷": [],
+    "睡袋": [],
+    "防潮垫": [],
+    "炉具": [],
+}
+INVENTORY_STATES = ("有", "暂无", "未写")
 
 # Camp / hut waypoint detection pattern (case-insensitive)
 _CAMP_WPT_RE = re.compile(
@@ -174,7 +237,10 @@ def _cache_path(cache_dir: Optional[str], key: str) -> Optional[str]:
     if not cache_dir:
         return None
     digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:24]
-    return os.path.join(cache_dir, digest + ".json")
+    # DEM lists and forecast payloads live in separate subdirectories so external
+    # tools can read forecast/*.json without tripping over bare float lists.
+    sub = "dem" if key.startswith("dem:") else "forecast"
+    return os.path.join(cache_dir, sub, digest + ".json")
 
 
 def cache_get(cache_dir: Optional[str], key: str, ttl: int) -> Optional[Any]:
@@ -197,7 +263,7 @@ def cache_set(cache_dir: Optional[str], key: str, value: Any) -> None:
     if not path:
         return
     try:
-        os.makedirs(cache_dir, exist_ok=True)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp = path + ".tmp.%d" % os.getpid()
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(value, f, ensure_ascii=False)
@@ -676,7 +742,8 @@ def _match_wpt_name(
     best_d = max_dist_m
     for w in wpts:
         nm = (w.get("name") or "").strip()
-        if not nm or _DIRECTION_WPT_RE.match(nm):
+        if not nm or _DIRECTION_WPT_RE.match(nm) or _ACTION_WPT_RE.search(nm):
+            # Spec D1: instruction-style names ("这里要右转了") are not place names
             continue
         d = haversine_m(lat, lon, w["lat"], w["lon"])
         if d < best_d:
@@ -1076,12 +1143,28 @@ def compute_past_48h(
     if snowfall_cm >= 2.0:
         surface_flags.append("SNOW_COVER")
 
+    # Spec C3: share of the 48 h window that is already observed/analysed (before now).
+    now_local = _payload_now(payload)
+    observed_n = sum(1 for i in idxs if datetime.datetime.fromisoformat(times[i]) <= now_local)
+    observed_ratio = round(observed_n / float(len(idxs)), 2) if idxs else 0.0
+
     return {
         "precip_mm": precip_mm,
         "snowfall_cm": snowfall_cm,
         "min_temp_c": min_temp_c,
         "surface_flags": surface_flags,
+        "observed_ratio": observed_ratio,
+        "is_forecast": observed_ratio < 0.5,
     }
+
+
+def _payload_now(payload: Dict[str, Any]) -> datetime.datetime:
+    """Current wall-clock time in the payload's timezone (naive, matches hourly.time)."""
+    offset = payload.get("utc_offset_seconds")
+    utc_now = datetime.datetime.utcnow()
+    if isinstance(offset, (int, float)):
+        return utc_now + datetime.timedelta(seconds=offset)
+    return datetime.datetime.now()
 
 
 def evaluate_window(
@@ -1151,6 +1234,11 @@ def evaluate_window(
     worst_precip_hr = 0.0
     worst_freezing_m: Optional[float] = None
     freezing_fallback_used = False
+
+    # Per-model extremes so a single-model reading cannot fire a hard red line alone
+    vis_min_by_model: Dict[str, float] = {}
+    cape_hit_by_model: Dict[str, float] = {}
+    freezing_precip_events: List[Dict[str, Any]] = []
 
     # Model-wise window totals for precip / snow and spreads
     model_precip_totals: List[float] = []
@@ -1254,6 +1342,23 @@ def evaluate_window(
             if worst_vis is None or mv < worst_vis:
                 worst_vis = mv
 
+        for m in models:
+            vm = _series_val(hourly, "visibility", m, i)
+            if vm is not None and (m not in vis_min_by_model or vm < vis_min_by_model[m]):
+                vis_min_by_model[m] = vm
+            cm = _series_val(hourly, "cape", m, i)
+            if cm is not None and cm >= 800.0 and max_p >= 0.5:
+                cape_hit_by_model[m] = max(cape_hit_by_model.get(m, 0.0), cm)
+            wm = _series_val(hourly, "weather_code", m, i)
+            if wm is not None and int(wm) in FREEZING_DRIZZLE_WMO + FREEZING_RAIN_WMO:
+                freezing_precip_events.append({
+                    "time": times[i][11:16],
+                    "model": MODEL_SHORT.get(m, m),
+                    "wmo": int(wm),
+                    "phase": "freezing_drizzle" if int(wm) in FREEZING_DRIZZLE_WMO else "freezing_rain",
+                    "precip_mm": _series_val(hourly, "precipitation", m, i),
+                })
+
         # Freezing level null fallback (GFS/ICON -> standard lapse rate)
         if flhs:
             mfl = min(flhs)
@@ -1328,18 +1433,46 @@ def evaluate_window(
 
     flags: List[str] = []
     override_alerts: List[str] = []
+    single_model_notes: List[Dict[str, Any]] = []
     prefix = ("%s: " % label) if label else ""
+
+    def _red_line_hits(field: str, hit_by_model: Dict[str, float]) -> Tuple[bool, List[str]]:
+        """Spec C1: in a low-sample field (<= 2 models give values) one model alone
+        cannot fire a hard red line; >= 2 models must cross the threshold.
+        Fields with >= 3 reporting models keep the original worst-case rule."""
+        reporting = len(field_model_presence.get(field, set()))
+        hitters = sorted(MODEL_SHORT.get(m, m) for m in hit_by_model)
+        if not hitters:
+            return False, hitters
+        if reporting <= 2 and len(hitters) < 2:
+            return False, hitters
+        return True, hitters
+
+    def _other_readings(field_vals: Dict[str, float], hitters: List[str], fmt: str) -> str:
+        parts = ["%s %s" % (MODEL_SHORT.get(m, m), fmt % v)
+                 for m, v in sorted(field_vals.items()) if MODEL_SHORT.get(m, m) not in hitters]
+        return "，".join(parts) if parts else "其余模型无值"
 
     # 1. Hard Safety Floor: Thunderstorm
     if worst_wmo >= 95:
         flags.append("THUNDER_RISK")
         override_alerts.append("%s预报雷暴（WMO %d）——致命红线，禁止上山/立即下撤。" % (prefix, worst_wmo))
     elif worst_cape >= 800.0 and worst_precip_hr >= 0.5:
-        flags.append("THUNDER_RISK")
-        override_alerts.append(
-            "%s高雷暴位能（CAPE %.0f J/kg 且降水 %.1f mm/h）——强对流致命红线。"
-            % (prefix, worst_cape, worst_precip_hr)
-        )
+        cape_red, cape_hitters = _red_line_hits("cape", cape_hit_by_model)
+        if cape_red or not cape_hit_by_model:
+            flags.append("THUNDER_RISK")
+            override_alerts.append(
+                "%s高雷暴位能（CAPE %.0f J/kg 且降水 %.1f mm/h）——强对流致命红线。"
+                % (prefix, worst_cape, worst_precip_hr)
+            )
+        else:
+            flags.append("CONVECTIVE_SINGLE_MODEL")
+            single_model_notes.append({
+                "field": "cape",
+                "flag": "CONVECTIVE_SINGLE_MODEL",
+                "models": cape_hitters,
+                "value": round(worst_cape),
+            })
     elif worst_cape >= 500.0 and worst_precip_hr >= 0.2:
         flags.append("CONVECTIVE_WATCH")
 
@@ -1381,8 +1514,25 @@ def evaluate_window(
     # 4. Visibility & Whiteout
     if worst_vis is not None:
         if worst_vis < 200.0:
-            flags.append("LOW_VISIBILITY")
-            override_alerts.append("%s能见度低于 200 m（%.0f m）——导航失效红线。" % (prefix, worst_vis))
+            vis_hits = {m: v for m, v in vis_min_by_model.items() if v < 200.0}
+            vis_red, vis_hitters = _red_line_hits("visibility", vis_hits)
+            if vis_red:
+                flags.append("LOW_VISIBILITY")
+                override_alerts.append(
+                    "%s能见度低于 200 m（%.0f m，%s 均低于阈值）——导航失效红线。"
+                    % (prefix, worst_vis, "/".join(vis_hitters))
+                )
+            else:
+                flags.append("LOW_VISIBILITY_SINGLE_MODEL")
+                single_model_notes.append({
+                    "field": "visibility",
+                    "flag": "LOW_VISIBILITY_SINGLE_MODEL",
+                    "models": vis_hitters,
+                    "value_m": round(worst_vis),
+                    "others": _other_readings(
+                        {m: v for m, v in vis_min_by_model.items()}, vis_hitters, "最低 %.0f m"
+                    ),
+                })
         elif worst_vis < 1000.0:
             flags.append("LOW_VISIBILITY")
 
@@ -1395,6 +1545,8 @@ def evaluate_window(
     # 5. Ice & Heavy Precipitation
     if ice_in_window:
         flags.append("ICE_RISK")
+    if freezing_precip_events:
+        flags.append("FREEZING_PRECIP")
     if worst_precip_total >= 40.0:
         flags.append("HEAVY_PRECIP")
         override_alerts.append("%s窗口最坏累计降水 %.1f mm —— 山洪/失温红线。" % (prefix, worst_precip_total))
@@ -1419,17 +1571,20 @@ def evaluate_window(
     if whiteout_weak_hit:
         scenery_info.append("INFO:WHITEOUT_WEAK（弱信号：LCL 云底接近海拔，山顶可能起雾）")
 
+    # precip_window_mm: per-model accumulated precipitation over this ETA window
+    # (arrival ±1 h, or the first 2 h at the start point). median = median over
+    # models, worst_case = wettest model. Not a daily total.
     median_obj = {
         "temp_c": round(statistics.median(med_temps), 1) if med_temps else None,
         "apparent_c": round(min(med_apparents), 1) if med_apparents else None,
         "gust_ms": round(max(med_gusts), 1) if med_gusts else None,
-        "precip_mm": round(med_precip_total, 1),
+        "precip_window_mm": round(med_precip_total, 1),
         "low_cloud_pct": round(max(med_low_clouds)) if med_low_clouds else None,
     }
     worst_obj = {
         "apparent_c": round(worst_apparent, 1) if worst_apparent is not None else None,
         "gust_ms": round(worst_gust, 1) if worst_gust is not None else None,
-        "precip_mm": round(worst_precip_total, 1),
+        "precip_window_mm": round(worst_precip_total, 1),
         "upper_wind_ms": round(worst_upper_wind, 1) if worst_upper_wind is not None else None,
     }
 
@@ -1441,11 +1596,22 @@ def evaluate_window(
         "scenery_info": scenery_info,
         "override_alerts": override_alerts,
     }
+    if single_model_notes:
+        res["single_model_alerts"] = single_model_notes
+    if freezing_precip_events:
+        res["freezing_precip"] = freezing_precip_events
     if low_sample_fields:
         res["low_sample_fields"] = low_sample_fields
     if freezing_fallback_used and worst_freezing_m is not None:
         res["freezing_level_est_m"] = round(worst_freezing_m)
     return res
+
+
+def _copy_ev_extras(ev: Dict[str, Any], entry: Dict[str, Any]) -> None:
+    """Carry optional evaluate_window outputs into a waypoint / segment record."""
+    for k in ("single_model_alerts", "freezing_precip"):
+        if ev.get(k):
+            entry[k] = ev[k]
 
 
 def evaluate_camp_night(
@@ -1559,6 +1725,233 @@ def evaluate_camp_night(
         "flags": flags,
     })
     return base_obj, alerts
+
+
+# --------------------------------------------------------------------------- #
+# Precipitation timeline (spec B2/B3/B4)
+# --------------------------------------------------------------------------- #
+def _hour_phase(precip: Optional[float], snow_cm: Optional[float], wmo: Optional[float]) -> Optional[str]:
+    """Phase for one model-hour. snowfall is cm of snow; ~0.7 cm per mm of water."""
+    if precip is None or precip < PRECIP_REPORT_MM_H:
+        return None
+    w = int(wmo) if wmo is not None else None
+    if w in FREEZING_RAIN_WMO:
+        return "freezing_rain"
+    if w in FREEZING_DRIZZLE_WMO:
+        return "freezing_drizzle"
+    snow_water_mm = (snow_cm or 0.0) / 0.7
+    if snow_water_mm >= 0.8 * precip or w in SNOW_WMO:
+        return "snow"
+    if snow_water_mm >= 0.2 * precip:
+        return "mixed"
+    return "rain"
+
+
+def _merge_phase(phases: List[str]) -> Optional[str]:
+    if not phases:
+        return None
+    for ph in ("freezing_rain", "freezing_drizzle"):
+        if ph in phases:
+            return ph
+    uniq = set(phases)
+    if uniq == {"snow"}:
+        return "snow"
+    if uniq == {"rain"}:
+        return "rain"
+    return "mixed"
+
+
+def _fmt_mm(v: float) -> str:
+    return ("%.2f" % v).rstrip("0").rstrip(".") if v < 1.0 else "%.1f" % v
+
+
+def summarize_precip_hours(hours: List[Dict[str, Any]], models: List[str]) -> Dict[str, Any]:
+    """Aggregate hourly per-model rows into per-model totals and a conclusion sentence."""
+    names = [MODEL_SHORT.get(m, m) for m in models]
+    totals: Dict[str, Optional[float]] = {}
+    peak: Dict[str, float] = {}
+    prob_first: Dict[str, Optional[float]] = {}
+    prob_peak: Dict[str, Optional[float]] = {}
+    reporters: List[str] = []
+    phases: List[str] = []
+    for n in names:
+        vals = [h["per_model_mm"].get(n) for h in hours]
+        valid = [v for v in vals if v is not None]
+        totals[n] = round(sum(valid), 2) if valid else None
+        peak[n] = max(valid) if valid else 0.0
+        probs = [h["per_model_prob"].get(n) for h in hours if h["per_model_prob"].get(n) is not None]
+        wet_probs = [h["per_model_prob"].get(n) for h in hours
+                     if (h["per_model_mm"].get(n) or 0.0) >= PRECIP_REPORT_MM_H
+                     and h["per_model_prob"].get(n) is not None]
+        prob_first[n] = wet_probs[0] if wet_probs else None
+        prob_peak[n] = max(probs) if probs else None
+        if any((v or 0.0) >= PRECIP_REPORT_MM_H for v in vals):
+            reporters.append(n)
+    for h in hours:
+        if h.get("phase"):
+            phases.append(h["phase"])
+    reporting_n = sum(1 for n in names if totals[n] is not None)
+    # Dominant phase over wet hours; freezing hours are reported separately below
+    plain = [ph for ph in phases if ph not in ("freezing_drizzle", "freezing_rain")]
+    phase = max(set(plain), key=plain.count) if plain else _merge_phase(phases)
+    freezing = [h for h in hours if h.get("phase") in ("freezing_drizzle", "freezing_rain")]
+
+    if not reporters:
+        sentence = "全天干：%d 家模型逐小时均 < %.1f mm/h。" % (reporting_n, PRECIP_REPORT_MM_H)
+    else:
+        rep_parts = []
+        for n in reporters:
+            part = "%s 累计 %s mm（峰值 %s mm/h" % (n, _fmt_mm(totals[n] or 0.0), _fmt_mm(peak[n]))
+            if prob_first[n] is not None and prob_peak[n] is not None:
+                part += "，概率 %.0f→%.0f%%" % (prob_first[n], prob_peak[n])
+            part += "）"
+            rep_parts.append(part)
+        dry = [n for n in names if n not in reporters and totals[n] is not None]
+        dry_parts = []
+        for n in dry:
+            dry_parts.append("%s ≤%s mm/h" % (n, _fmt_mm(peak[n])) if peak[n] > 0 else "%s 为 0" % n)
+        wet_hours = [h["hour"] for h in hours if any((v or 0.0) >= PRECIP_REPORT_MM_H for v in h["per_model_mm"].values())]
+        span = "%s–%s" % (wet_hours[0], wet_hours[-1]) if wet_hours else ""
+        sentence = "%s %d/%d 家报%s：%s" % (
+            span, len(reporters), reporting_n, PHASE_CN.get(phase or "rain", "降水"), "；".join(rep_parts))
+        if dry_parts:
+            sentence += "；" + "，".join(dry_parts)
+        sentence += "。"
+    if freezing:
+        fz = sorted(set("%s %s" % (h["hour"], "/".join(h.get("freezing_models") or [])) for h in freezing))
+        sentence += " 冻毛毛雨/冻雨：%s。" % "、".join(fz)
+
+    return {
+        "models_reporting_precip": "%d/%d" % (len(reporters), reporting_n),
+        "reporting_models": reporters,
+        "per_model_total_mm": totals,
+        "phase": phase,
+        "phases_seen": sorted(set(phases)),
+        "freezing_precip_hours": [h["hour"] for h in freezing],
+        "conclusion": sentence,
+    }
+
+
+def build_precip_hours(
+    payload: Dict[str, Any],
+    models: List[str],
+    start_dt: datetime.datetime,
+    end_dt: datetime.datetime,
+    where_fn: Optional[Any] = None,
+) -> List[Dict[str, Any]]:
+    hourly = payload.get("hourly", {})
+    times = hourly.get("time", [])
+    rows: List[Dict[str, Any]] = []
+    for i, ts in enumerate(times):
+        dt = datetime.datetime.fromisoformat(ts)
+        if not (start_dt <= dt <= end_dt):
+            continue
+        mm: Dict[str, Optional[float]] = {}
+        prob: Dict[str, Optional[float]] = {}
+        snow: Dict[str, Optional[float]] = {}
+        wmo: Dict[str, Optional[int]] = {}
+        phases: List[str] = []
+        fz_models: List[str] = []
+        for m in models:
+            n = MODEL_SHORT.get(m, m)
+            pv = _series_val(hourly, "precipitation", m, i)
+            sv = _series_val(hourly, "snowfall", m, i)
+            wv = _series_val(hourly, "weather_code", m, i)
+            mm[n] = round(pv, 2) if pv is not None else None
+            prob[n] = _series_val(hourly, "precipitation_probability", m, i)
+            snow[n] = round(sv, 2) if sv is not None else None
+            wmo[n] = int(wv) if wv is not None else None
+            ph = _hour_phase(pv, sv, wv)
+            if ph:
+                phases.append(ph)
+            if wv is not None and int(wv) in FREEZING_DRIZZLE_WMO + FREEZING_RAIN_WMO:
+                fz_models.append(n)
+                phases.append("freezing_drizzle" if int(wv) in FREEZING_DRIZZLE_WMO else "freezing_rain")
+        row: Dict[str, Any] = {
+            "hour": dt.strftime("%H:%M"),
+            "per_model_mm": mm,
+            "per_model_prob": prob,
+            "snowfall_cm": snow,
+            "wmo": wmo,
+            "phase": _merge_phase(phases),
+        }
+        if fz_models:
+            row["freezing_models"] = fz_models
+        if where_fn is not None:
+            row["where"] = where_fn(dt)
+        rows.append(row)
+    return rows
+
+
+def make_where_fn(
+    start_dt: datetime.datetime,
+    cum_hours: List[float],
+    cum_m: List[float],
+    waypoints: List[Dict[str, Any]],
+    base_h0: float = 0.0,
+) -> Any:
+    """Map a clock time to the hiker's ETA position: node label or 'A→B (km X.X)'."""
+    end_h = cum_hours[-1] if cum_hours else 0.0
+    wp_h = [(cum_hours[w["idx"]] - base_h0, w) for w in waypoints]
+
+    def where(dt: datetime.datetime) -> str:
+        h = (dt - start_dt).total_seconds() / 3600.0
+        if h < -0.25:
+            return "出发前"
+        if h > (end_h - base_h0) + 0.25:
+            return "已下山"
+        for wh, w in wp_h:
+            if abs(wh - h) <= 0.25:
+                return w["label"]
+        prev = None
+        nxt = None
+        for wh, w in wp_h:
+            if wh <= h:
+                prev = w
+            elif nxt is None:
+                nxt = w
+        target = base_h0 + max(0.0, h)
+        k = min(range(len(cum_hours)), key=lambda i: abs(cum_hours[i] - target))
+        km = cum_m[k] / 1000.0
+        if prev and nxt:
+            return "%s→%s（km %.1f）" % (prev["label"], nxt["label"], km)
+        return "km %.1f" % km
+
+    return where
+
+
+def precip_timeline_route(
+    payload: Dict[str, Any],
+    models: List[str],
+    date_str: str,
+    sunset_str: Optional[str],
+    where_fn: Any,
+    grid_label: str,
+    grid_ele_m: float,
+) -> Dict[str, Any]:
+    d = datetime.date.fromisoformat(date_str)
+    start = datetime.datetime(d.year, d.month, d.day, 6, 0)
+    end = datetime.datetime.fromisoformat(sunset_str) if sunset_str else datetime.datetime(d.year, d.month, d.day, 18, 0)
+    hours = build_precip_hours(payload, models, start, end, where_fn)
+    summary = summarize_precip_hours(hours, models)
+    out: Dict[str, Any] = {
+        "grid_point": {"source": "最高航点格点", "label": grid_label, "ele_m": round(grid_ele_m)},
+        "window": "%s-%s" % (start.strftime("%H:%M"), end.strftime("%H:%M")),
+        "unit": "mm/h（降雪 cm/h）",
+    }
+    out.update(summary)
+    out["hours"] = hours
+    return out
+
+
+def precip_summary_spot(
+    payload: Dict[str, Any],
+    models: List[str],
+    sdt: datetime.datetime,
+    edt: datetime.datetime,
+) -> Dict[str, Any]:
+    hours = build_precip_hours(payload, models, sdt, edt)
+    return summarize_precip_hours(hours, models)
 
 
 # --------------------------------------------------------------------------- #
@@ -1864,20 +2257,23 @@ def build_gear_checklist(
         g = wc.get("gust_ms")
         if g is not None:
             max_gust = max(max_gust, float(g))
-        p = wc.get("precip_mm")
+        p = wc.get("precip_window_mm")
         if p is not None:
             max_precip = max(max_precip, float(p))
 
     items: List[Dict[str, str]] = []
     has_poles = False
 
-    def add(item: str, category: str, priority: str, reason: str) -> None:
-        items.append({
+    def add(item: str, category: str, priority: str, reason: str, needs: Optional[List[str]] = None) -> None:
+        entry: Dict[str, Any] = {
             "item": item,
             "category": category,
             "priority": priority,
             "reason": reason,
-        })
+        }
+        if needs:
+            entry["needs"] = needs
+        items.append(entry)
 
     # 1. Waterproof / windproof shell & wet-cold protection
     wet_cold = (
@@ -1893,6 +2289,7 @@ def build_gear_checklist(
             "REQUIRED",
             "存在湿冷失温/显著降水风险（窗口最坏降水 %.1f mm%s）"
             % (max_precip, "，体感最低 %.1f°C" % min_app if min_app is not None else ""),
+            ["硬壳", "雨裤", "备用干衣袜", "防雨罩"],
         )
     elif max_gust >= 8.0 or any(f in all_flags for f in ("HIGH_WIND", "HIGH_WIND_FOR_HEAVY_PACK", "EXTREME_WIND")) or max_precip >= 1.0:
         add(
@@ -1900,6 +2297,7 @@ def build_gear_checklist(
             "clothing",
             "REQUIRED",
             "最坏阵风 %.1f m/s 或有降水，山脊/垭口需直接作为行进防风层" % max_gust,
+            ["硬壳"],
         )
     else:
         add(
@@ -1907,6 +2305,7 @@ def build_gear_checklist(
             "clothing",
             "RECOMMENDED",
             "山地天气多变，保留基础防风防雨冗余",
+            ["硬壳"],
         )
 
     # 2. Thermal layering (dynamic mid-layer + static down insulation)
@@ -1916,21 +2315,46 @@ def build_gear_checklist(
             "clothing",
             "REQUIRED",
             "最坏体感 %.1f°C，行进需兼顾排汗与保暖防失温" % min_app,
+            ["速干内层", "保暖中层"],
         )
     if min_app is not None and min_app <= -8.0:
         add(
-            "高蓬厚羽绒服（静态保暖）+ 双层防风手套 + 护耳保暖帽/面罩 + 保温杯热水",
+            "高蓬厚羽绒服（静态保暖）+ 护耳保暖帽/面罩 + 保温杯热水",
             "clothing",
             "REQUIRED",
             "最坏体感低至 %.1f°C，停歇/山顶/垭口极易快速失温与冻伤" % min_app,
+            ["羽绒服", "保暖帽", "保温杯"],
         )
     elif min_app is not None and min_app <= 0.0:
         add(
-            "羽绒服（静态保暖，停歇即穿）+ 保暖帽 + 防风手套",
+            "羽绒服（静态保暖，停歇即穿）+ 保暖帽",
             "clothing",
             "REQUIRED",
             "最坏体感 %.1f°C，停下 3 分钟内需穿静态保暖层" % min_app,
+            ["羽绒服", "保暖帽"],
         )
+
+    # 2b. Gloves listed on their own (spec C6): snow, snow cover or gust >= 8 m/s
+    snow_any = any(f in all_flags for f in ("SNOWFALL", "SNOW_COVER"))
+    if snow_any or max_gust >= 8.0 or (min_app is not None and min_app <= -8.0):
+        triggers = []
+        if "SNOWFALL" in all_flags:
+            triggers.append("时段降雪")
+        if "SNOW_COVER" in all_flags:
+            triggers.append("前 48h 积雪 %.1f cm" % (past_48h.get("snowfall_cm") or 0.0))
+        if max_gust >= 8.0:
+            triggers.append("最坏阵风 %.1f m/s" % max_gust)
+        if min_app is not None and min_app <= -8.0:
+            triggers.append("体感 %.1f°C" % min_app)
+        add(
+            "防风/防水手套" + ("（双层：薄内衬 + 防风外层）" if (min_app is not None and min_app <= -8.0) else ""),
+            "clothing",
+            "REQUIRED",
+            "%s，普通针织手套碰雪即湿、迎风失温" % "、".join(triggers),
+            ["防风手套"],
+        )
+    elif min_app is not None and min_app <= 5.0:
+        add("保暖手套", "clothing", "RECOMMENDED", "最坏体感 %.1f°C" % min_app, ["普通手套"])
 
     if max_gust >= 13.9 or "EXTREME_WIND" in all_flags:
         add(
@@ -1938,6 +2362,7 @@ def build_gear_checklist(
             "clothing",
             "RECOMMENDED",
             "最坏阵风 %.1f m/s（≥7 级），暴露山脊保护眼部防吹袭" % max_gust,
+            ["防风镜"],
         )
 
     # 3. Footwear, traction & snow/mud protection
@@ -1948,6 +2373,7 @@ def build_gear_checklist(
             "footwear_traction",
             "REQUIRED",
             "触发暗冰/冻雨风险（ICE_RISK），陡降、石阶、树根段防滑坠必备",
+            ["冰爪", "登山杖"],
         )
     if "SNOW_COVER" in all_flags or "SNOWFALL" in all_flags:
         add(
@@ -1955,6 +2381,7 @@ def build_gear_checklist(
             "footwear_traction",
             "REQUIRED",
             "过去 48h 积雪 %.1f cm 或时段有降雪，防止进雪湿脚与雪盲" % (past_48h.get("snowfall_cm") or 0.0),
+            ["雪套", "防水防滑鞋", "墨镜"],
         )
     elif "MUD_RISK" in all_flags:
         has_poles = True
@@ -1963,6 +2390,7 @@ def build_gear_checklist(
             "footwear_traction",
             "RECOMMENDED",
             "过去 48h 累计降水 %.1f mm（MUD_RISK），泥泞湿滑易摔倒并拖慢配速" % (past_48h.get("precip_mm") or 0.0),
+            ["防水防滑鞋", "雪套", "登山杖", "备用干衣袜"],
         )
 
     if not has_poles and ((elevation_gain_m or 0) >= 800 or (distance_km or 0) >= 12.0):
@@ -1972,6 +2400,7 @@ def build_gear_checklist(
             "RECOMMENDED",
             "线路强度较高（%.1f km / 爬升 %.0f m），陡降段保护膝盖与维持平衡"
             % (distance_km or 0.0, elevation_gain_m or 0.0),
+            ["登山杖"],
         )
 
     # 4. Lighting, navigation & emergency baseline (route daylight + visibility)
@@ -1986,24 +2415,38 @@ def build_gear_checklist(
             else "预计日落余量 %d min < 安全缓冲 %d min，存在摸黑下山风险"
             % (min_daylight_buffer_min or 0, required_buffer_min)
         )
-        add("头灯 + 备用电池/充电宝", "navigation_lighting", "REQUIRED", reason)
+        add("头灯 + 备用电池/充电宝", "navigation_lighting", "REQUIRED", reason, ["头灯", "充电宝"])
     else:
-        add("头灯 + 充电宝", "navigation_lighting", "RECOMMENDED", "延误下撤时的基础夜间照明冗余")
+        add("头灯 + 充电宝", "navigation_lighting", "RECOMMENDED", "延误下撤时的基础夜间照明冗余", ["头灯", "充电宝"])
 
-    if any(f in all_flags for f in ("WHITEOUT_POSSIBLE", "LOW_VISIBILITY")) or party == "solo":
+    if any(f in all_flags for f in ("WHITEOUT_POSSIBLE", "LOW_VISIBILITY", "LOW_VISIBILITY_SINGLE_MODEL")) or party == "solo":
         add(
-            "离线轨迹（已提前下载）+ 指北针 + 救生哨 + 急救保温毯",
+            "离线轨迹（已提前下载）+ 指北针 + 救生哨 + 保温毯",
             "navigation_lighting",
             "REQUIRED",
             "存在低能见度/白墙风险或独行场景，离线导航与应急自救缺一不可",
+            ["离线导航", "指北针", "哨子", "保温毯"],
         )
     else:
         add(
-            "离线轨迹 + 基础急救包/保温毯",
+            "离线轨迹 + 保温毯",
             "safety_emergency",
             "REQUIRED",
             "山区常规离线导航与应急失温兜底",
+            ["离线导航", "保温毯"],
         )
+
+    # 4b. First-aid kit listed on its own (spec C5); slippery ground raises the minimum kit
+    if any(f in all_flags for f in ("ICE_RISK", "SNOW_COVER", "FREEZING_PRECIP")):
+        add(
+            "急救包（最低配置：弹力绷带 + 碘伏棉签 + 止痛药）",
+            "safety_emergency",
+            "REQUIRED",
+            "暗冰/积雪路面崴脚扭伤概率高，需能现场包扎固定后自行下撤",
+            ["急救包"],
+        )
+    else:
+        add("基础急救包", "safety_emergency", "REQUIRED", "山区常规外伤处理兜底", ["急救包"])
 
     # 5. Hydration & nutrition sized to route length/duration
     if est_hours is not None and (est_hours >= 6.0 or (distance_km or 0) >= 14.0):
@@ -2038,11 +2481,148 @@ def build_gear_checklist(
             "camp",
             "REQUIRED",
             "重装露营夜间最低 %.1f°C、最坏阵风 %.1f m/s，须满足温标与抗风余量" % (min_ct, max_cg),
+            ["帐篷", "睡袋", "防潮垫", "炉具"],
         )
 
     prio_order = {"REQUIRED": 0, "RECOMMENDED": 1, "OPTIONAL": 2}
     items.sort(key=lambda x: prio_order.get(x["priority"], 9))
     return items
+
+
+# --------------------------------------------------------------------------- #
+# Gear inventory (profile.md three-state lines, spec C4)
+# --------------------------------------------------------------------------- #
+_INV_LINE_RE = re.compile(
+    r"^\s*[-*]\s*(?:\[[ xX]\]\s*)?\**\s*([^：:*\n]+?)\s*\**\s*[：:]\s*\**\s*(有|暂无|未写)\s*\**\s*(.*)$"
+)
+
+
+def _canon_gear(name: str) -> Optional[str]:
+    n = name.strip()
+    for key, aliases in GEAR_ALIASES.items():
+        if n == key or n in aliases:
+            return key
+    return None
+
+
+def load_inventory(path: Optional[str]) -> Dict[str, Dict[str, str]]:
+    """Parse '- 名称：有/暂无/未写（备注）' lines from the Markdown part of profile.md."""
+    inv: Dict[str, Dict[str, str]] = {}
+    if not path or not os.path.isfile(path):
+        return inv
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            text = f.read()
+    except OSError:
+        return inv
+    text = re.sub(r"```json.*?```", "", text, count=1, flags=re.DOTALL)
+    for line in text.splitlines():
+        m = _INV_LINE_RE.match(line)
+        if not m:
+            continue
+        key = _canon_gear(m.group(1))
+        if key is None:
+            continue
+        note = m.group(3).strip().strip("（）()").strip()
+        inv[key] = {"state": m.group(2), "note": note}
+    return inv
+
+
+def reconcile_gear(items: List[Dict[str, Any]], inventory: Dict[str, Dict[str, str]]) -> Dict[str, Any]:
+    """
+    Deterministic gear status from three-state inventory:
+      every need '有' -> ok; any '暂无' -> gap; otherwise (missing or '未写') -> confirm.
+    Only REQUIRED gaps cap the verdict. Spec checks (waterproof rating, crampon fit)
+    remain for the agent: '有' means owned, not that its spec is verified.
+    """
+    gaps: List[str] = []
+    confirm: List[str] = []
+    for it in items:
+        needs = it.get("needs") or []
+        if not needs:
+            continue
+        per = {}
+        for nd in needs:
+            per[nd] = inventory.get(nd, {}).get("state", "未写")
+        it["inventory"] = per
+        notes = {nd: inventory[nd]["note"] for nd in needs if nd in inventory and inventory[nd].get("note")}
+        if notes:
+            it["inventory_notes"] = notes
+        states = set(per.values())
+        if "暂无" in states:
+            status = "gap"
+        elif states == {"有"}:
+            status = "ok"
+        else:
+            status = "confirm"
+        it["status"] = status
+        missing = [nd for nd, st in per.items() if st != "有"]
+        if status == "gap" and it.get("priority") == "REQUIRED":
+            gaps.append("%s（%s）" % (it["item"], "、".join(nd for nd, st in per.items() if st == "暂无")))
+        elif status != "ok":
+            confirm.append("%s（%s）" % (it["item"], "、".join(missing)))
+        if "防风手套" in needs and per.get("防风手套") != "有":
+            if inventory.get("普通手套", {}).get("state") == "有":
+                it["fallback"] = "至少带两副普通手套轮换，湿了立刻换"
+    return {
+        "inventory_loaded": bool(inventory),
+        "required_gaps": gaps,
+        "needs_confirm": confirm,
+        "verdict_cap": "CAUTION" if gaps else None,
+    }
+
+
+def elevation_profile(cum_m: List[float], sm_eles: List[float], n: int = 160) -> List[List[float]]:
+    """Downsampled [km, ele_m] pairs for report profile charts."""
+    if not cum_m:
+        return []
+    total = cum_m[-1]
+    out: List[List[float]] = []
+    j = 0
+    for k in range(n + 1):
+        target = total * k / float(n)
+        while j < len(cum_m) - 1 and cum_m[j] < target:
+            j += 1
+        out.append([round(cum_m[j] / 1000.0, 2), round(sm_eles[j])])
+    return out
+
+
+def _collect_single_model(records: List[Dict[str, Any]]) -> List[str]:
+    """Flatten per-window single-model downgrades into readable lines (spec C1)."""
+    out: List[str] = []
+    for r in records:
+        for a in r.get("single_model_alerts") or []:
+            where = r.get("label") or r.get("window") or ""
+            if a["field"] == "visibility":
+                line = "%s: 能见度 %d m 仅 %s 单模型触发（%s），降为黄灯" % (
+                    where, a["value_m"], "/".join(a["models"]), a.get("others", ""))
+            else:
+                line = "%s: CAPE %d J/kg 仅 %s 单模型触发，降为黄灯" % (where, a["value"], "/".join(a["models"]))
+            out.append(line)
+    return out
+
+
+def snow_pace_multiplier(snowfall_cm: Optional[float]) -> float:
+    """Spec C2: ETA multiplier for snow on the ground (past 48 h snowfall)."""
+    sc = snowfall_cm or 0.0
+    for th, mult in SNOW_PACE_TIERS:
+        if sc >= th:
+            return mult
+    return 1.0
+
+
+def _snow_pace_record(past_48h: Dict[str, Any], enabled: bool) -> Dict[str, Any]:
+    sc = past_48h.get("snowfall_cm") or 0.0
+    mult = snow_pace_multiplier(sc) if enabled else 1.0
+    rec: Dict[str, Any] = {
+        "applied": enabled and mult > 1.0,
+        "multiplier": mult,
+        "snowfall_48h_cm": sc,
+        "tiers": "5–10 cm ×1.1 / 10–20 cm ×1.25 / ≥20 cm ×1.4（暂定，待用户确认或行后校准）",
+    }
+    if not enabled and snow_pace_multiplier(sc) > 1.0:
+        rec["note"] = "已用 --no-snow-pace 关闭；ETA 未计入积雪减速"
+    return rec
 
 
 def run_route(args: argparse.Namespace) -> Dict[str, Any]:
@@ -2106,6 +2686,11 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
                     for i, p in enumerate(pts)
                 ]
 
+    # Spec D2: planned-track timestamps (e.g. 2bulu) are often synthetic
+    gpx_time_suspect = False
+    if gpx_recorded_h is not None and cum_hours[-1] > 0 and not args.use_gpx_time:
+        gpx_time_suspect = abs(gpx_recorded_h - cum_hours[-1]) / cum_hours[-1] > 0.30
+
     # 6. Resolve multi-day camp splits (priority: --camps > GPX <wpt> > auto daily hours)
     camps, camp_split_source = resolve_camp_splits(
         pts=pts,
@@ -2161,6 +2746,9 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
         all_wps_flat = [w for lst in day_wp_lists for w in lst]
         hi_flat_i = max(range(len(all_wps_flat)), key=lambda i: all_wps_flat[i]["ele_m"])
         past_48h = compute_past_48h(all_payloads[hi_flat_i], actual_models, date_str, profile, args.party)
+        snow_pace = _snow_pace_record(past_48h, not args.no_snow_pace)
+        if snow_pace["applied"]:
+            cum_hours = [h * snow_pace["multiplier"] for h in cum_hours]
 
         all_overrides: List[str] = []
         days_out: List[Dict[str, Any]] = []
@@ -2231,6 +2819,7 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
                     wp_entry["freezing_level_est_m"] = ev["freezing_level_est_m"]
                 if ev["scenery_info"]:
                     wp_entry["scenery_info"] = ev["scenery_info"]
+                _copy_ev_extras(ev, wp_entry)
                 d_wps_out.append(wp_entry)
 
             # Evaluate overnight camp at the end of Day 1 .. Day K
@@ -2248,6 +2837,13 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
                 all_overrides.extend(camp_alerts)
                 camp_nights_all.append(d_camp_night)
 
+            d_hi = max(range(len(d_wps)), key=lambda k: d_wps[k]["ele_m"])
+            d_timeline = precip_timeline_route(
+                d_payloads[d_hi], actual_models, d_date_str, d_sunset,
+                make_where_fn(d_start_dt, cum_hours[: e_idx + 1], cum_m[: e_idx + 1], d_wps, base_h0),
+                d_wps[d_hi]["label"], float(d_wps[d_hi]["ele_m"]),
+            )
+
             day_record: Dict[str, Any] = {
                 "day": d_i + 1,
                 "date": d_date_str,
@@ -2262,6 +2858,7 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
                     "required_buffer_min": req_sunset_buf,
                 },
                 "waypoints": d_wps_out,
+                "precip_timeline": d_timeline,
             }
             if d_camp_night is not None:
                 day_record["camp_night"] = d_camp_night
@@ -2287,6 +2884,8 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
             meta_obj["topology_uncertain"] = True
         if dem_ele_filled:
             meta_obj["ele_source"] = "dem_fallback"
+        if gpx_time_suspect:
+            meta_obj["gpx_time_suspect"] = True
 
         route_summary: Dict[str, Any] = {
             "distance_km": round(cum_m[-1] / 1000.0, 2),
@@ -2301,6 +2900,7 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
         }
         if gpx_recorded_h is not None:
             route_summary["gpx_recorded_hours"] = gpx_recorded_h
+        route_summary["snow_pace"] = snow_pace
 
         day_bufs = [
             d["summary"]["daylight_buffer_min"]
@@ -2325,14 +2925,18 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
             min_daylight_buffer_min=min(day_bufs) if day_bufs else None,
             required_buffer_min=req_sunset_buf,
         )
+        gear_status = reconcile_gear(gear_checklist, load_inventory(args.profile))
 
         out_multi: Dict[str, Any] = {
             "meta": meta_obj,
             "safety_override_alerts": all_overrides,
+            "single_model_alerts": _collect_single_model(all_multi_wps),
             "route_summary": route_summary,
             "past_48h_ground": past_48h,
             "days": days_out,
+            "elevation_profile": elevation_profile(cum_m, sm_eles),
             "gear_checklist": gear_checklist,
+            "gear_status": gear_status,
         }
         if camp_nights_all:
             out_multi["camp_night"] = _pick_worst_camp_night(camp_nights_all)
@@ -2354,6 +2958,13 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
         use_cache=use_cache,
     )
     actual_models = present_models(payloads[0], models_req)
+
+    # Past 48h ground condition (use highest waypoint payload); snow slows ETA (spec C2)
+    high_wp_i = max(range(len(waypoints_raw)), key=lambda i: waypoints_raw[i]["ele_m"])
+    past_48h = compute_past_48h(payloads[high_wp_i], actual_models, date_str, profile, args.party)
+    snow_pace = _snow_pace_record(past_48h, not args.no_snow_pace)
+    if snow_pace["applied"]:
+        cum_hours = [h * snow_pace["multiplier"] for h in cum_hours]
 
     # Sunset & Daylight buffer
     start_dt = datetime.datetime(target_date.year, target_date.month, target_date.day, start_h, start_m)
@@ -2377,10 +2988,6 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
         rem_hours = max(0.5, cum_hours[-1] - cum_hours[pnr_idx])
         latest_turn_dt = sunset_dt - datetime.timedelta(hours=rem_hours, minutes=req_sunset_buf)
         pnr_obj["latest_turnaround"] = latest_turn_dt.strftime("%H:%M")
-
-    # Past 48h ground condition (use highest waypoint payload)
-    high_wp_i = max(range(len(waypoints_raw)), key=lambda i: waypoints_raw[i]["ele_m"])
-    past_48h = compute_past_48h(payloads[high_wp_i], actual_models, date_str, profile, args.party)
 
     # Evaluate each waypoint over its ETA window
     all_overrides = []
@@ -2427,6 +3034,7 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
             wp_entry["freezing_level_est_m"] = ev["freezing_level_est_m"]
         if ev["scenery_info"]:
             wp_entry["scenery_info"] = ev["scenery_info"]
+        _copy_ev_extras(ev, wp_entry)
         waypoints_out.append(wp_entry)
 
     # Camp night (when style == heavy_camp on a single-day/1-night trip)
@@ -2459,6 +3067,8 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
         meta_obj["topology_uncertain"] = True
     if dem_ele_filled:
         meta_obj["ele_source"] = "dem_fallback"
+    if gpx_time_suspect:
+        meta_obj["gpx_time_suspect"] = True
 
     route_summary = {
         "distance_km": round(cum_m[-1] / 1000.0, 2),
@@ -2473,6 +3083,13 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
     }
     if gpx_recorded_h is not None:
         route_summary["gpx_recorded_hours"] = gpx_recorded_h
+    route_summary["snow_pace"] = snow_pace
+
+    precip_timeline = precip_timeline_route(
+        payloads[high_wp_i], actual_models, date_str, sunset_str,
+        make_where_fn(start_dt, cum_hours, cum_m, waypoints_raw),
+        waypoints_raw[high_wp_i]["label"], float(waypoints_raw[high_wp_i]["ele_m"]),
+    )
 
     sunrise_str = daily_end.get("sunrise")
     start_before_sr = False
@@ -2496,13 +3113,19 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
         start_before_sunrise=start_before_sr,
     )
 
+    gear_status = reconcile_gear(gear_checklist, load_inventory(args.profile))
+
     out = {
         "meta": meta_obj,
         "safety_override_alerts": all_overrides,
+        "single_model_alerts": _collect_single_model(waypoints_out),
         "route_summary": route_summary,
         "past_48h_ground": past_48h,
+        "precip_timeline": precip_timeline,
         "waypoints": waypoints_out,
+        "elevation_profile": elevation_profile(cum_m, sm_eles),
         "gear_checklist": gear_checklist,
+        "gear_status": gear_status,
     }
     if camp_night_obj is not None:
         out["camp_night"] = camp_night_obj
@@ -2617,6 +3240,9 @@ def _risk_level_from_day(override_alerts: List[str], flags: List[str]) -> str:
         "SNOWFALL",
         "CONVECTIVE_WATCH",
         "LOW_MODEL_AGREEMENT",
+        "LOW_VISIBILITY_SINGLE_MODEL",
+        "CONVECTIVE_SINGLE_MODEL",
+        "FREEZING_PRECIP",
     }
     if any(f in caution_flags for f in flags):
         return "CAUTION"
@@ -2723,6 +3349,8 @@ def run_spot(args: argparse.Namespace) -> Dict[str, Any]:
                 seg_obj["low_sample_fields"] = ev["low_sample_fields"]
             if ev["scenery_info"]:
                 seg_obj["scenery_info"] = ev["scenery_info"]
+            _copy_ev_extras(ev, seg_obj)
+            seg_obj["precip"] = precip_summary_spot(payload, actual_models, sdt, edt)
             segments_out[seg_key] = seg_obj
 
         all_overrides.extend(day_overrides)
@@ -2775,9 +3403,14 @@ def run_spot(args: argparse.Namespace) -> Dict[str, Any]:
     return {
         "meta": meta_obj,
         "safety_override_alerts": all_overrides,
+        "single_model_alerts": _collect_single_model(
+            [dict(seg, label="%s %s" % (d["date"], {"morning": "上午", "afternoon": "午后", "night": "夜间"}[k]))
+             for d in days_out for k, seg in d["segments"].items()]
+        ),
         "past_48h_ground": past_48h,
         "days": days_out,
         "gear_checklist": gear_checklist,
+        "gear_status": reconcile_gear(gear_checklist, load_inventory(args.profile)),
     }
 
 
@@ -2839,6 +3472,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--use-gpx-time",
         action="store_true",
         help="若 GPX 自带时间戳，按原实测耗时比例缩放 ETA",
+    )
+    pr.add_argument(
+        "--no-snow-pace",
+        action="store_true",
+        help="关闭积雪配速修正（默认按前 48h 降雪分档放慢 ETA）",
     )
     pr.add_argument(
         "--camps",

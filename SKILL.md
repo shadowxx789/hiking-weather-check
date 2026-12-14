@@ -1,17 +1,17 @@
 ---
 name: hiking-weather-check
-description: 户外徒步气象风控与装备决策：基于 GPX 轨迹或单点坐标，拉取 Open-Meteo 四模型与高空气压层预报，输出 GO/CAUTION/NO-GO 裁决、最晚折返点、时空节点速览与个人装备对账单。Use when 用户询问某条轨迹或某座山某天能不能去、挑窗口期、装备穿衣建议、山上下撤判断，或行后复盘校准配速与装备档案。
+description: 户外徒步气象风控与装备决策：基于 GPX 轨迹或单点坐标，拉取 Open-Meteo 四模型与高空气压层预报，输出 GO/CAUTION/NO-GO 裁决、逐模型降水时间线、最晚折返点、时空节点速览与个人装备对账单，默认渲染为 A4 PDF 简报。Use when 用户询问某条轨迹或某座山某天能不能去、挑窗口期、装备穿衣建议、山上下撤判断，或行后复盘校准配速与装备档案。
 ---
 
 # hiking-weather-check
 
-基于 **Open-Meteo 四模型**与 **GPX 轨迹**的户外徒步气象风控 Skill。遵循「计算与推理分离」原则：轨迹平滑、坐标系检测、Naismith ETA、多模型中位数/最坏值/离散度与硬安全红线全部由 `scripts/analyze_route.py` 确定性算出；你负责结合 `~/.config/hiking-weather-check/profile.md` 中的个人偏好与真实装备库存，输出清晰可执行的四段简报。
+基于 **Open-Meteo 四模型**与 **GPX 轨迹**的户外徒步气象风控 Skill。遵循「计算与推理分离」原则：轨迹平滑、坐标系检测、Naismith ETA、多模型中位数/最坏值/离散度与硬安全红线全部由 `scripts/analyze_route.py` 确定性算出；你负责结合 `~/.config/hiking-weather-check/profile.md` 中的个人偏好与真实装备库存，写出裁决与建议，再交给 `scripts/render_report.py` 渲染成 PDF。
 
 ## When to Use
 
 - 用户提供 GPX 轨迹，问某天能不能去、几点最晚折返、该带什么装备
 - 用户暂无 GPX，想对比某座山未来 3–7 天哪天窗口期最佳
-- 用户已在山上犹豫是否下撤——此时只给**折返时刻 + 一条最硬的证据**，不要发完整四段报告
+- 用户已在山上犹豫是否下撤——此时只给**折返时刻 + 一条最硬的证据**，不要发完整报告
 - 用户行后反馈实际耗时、体感或新购装备，需要更新个人画像自校准
 
 ---
@@ -23,6 +23,8 @@ description: 户外徒步气象风控与装备决策：基于 GPX 轨迹或单�
 优先从用户原话和 GPX 自动提取信息：
 - **必填核心**：有 GPX 文件路径（走 `route`），或有山峰坐标 + 实测最高海拔（走 `spot`）；以及目标日期（或对比天数）。
 - **单次出行场景（`trip_context`）**：`--style`（`day_light` / `multi_hut` / `heavy_camp`）、`--party`（`solo` / `group` / `beginner`）、`--start-time`（默认 `07:30`）。
+- **日期缺失**：只发 GPX 不说日期时，先用一句话问出行日期，不要自己猜周末去跑。用户给了日期就按该日跑；换日期时整份重跑，不沿用旧日期结论。
+- **GPX 自带时间**：两步路等平台的计划轨迹时间戳常不可信，以脚本 `naismith_est_hours`（已乘 `pace_factor` 和积雪修正）为准，`gpx_recorded_hours` 仅作对照。`meta.gpx_time_suspect == true`（两者差 >30%）时，在报告里用一句话说明「轨迹自带时间不可信，已按个人配速估算」。
 - **最小化追问策略**：仅在强影响结论的关键变量缺失时（如既无 GPX 也无坐标、或日期完全未知），用**一句话**确认；其余走默认值，并在报告顶部透明标注本次默认假设。
 
 ### 2. 读取个人画像
@@ -61,6 +63,8 @@ description: 户外徒步气象风控与装备决策：基于 GPX 轨迹或单�
 
 若脚本报错退出（如超出 Open-Meteo 15 天预报上限、断网或 429 耗尽），**直接如实报告错误原因，绝不编造数据或输出半份判定**。
 
+**积雪配速修正**：`route` 默认按 `past_48h_ground.snowfall_cm` 分档放慢 ETA（5–10 cm ×1.1，10–20 cm ×1.25，≥20 cm ×1.4），最晚折返时间和日落余量随之重算。结果在 `route_summary.snow_pace`。分档系数是暂定值，首次触发时告诉用户系数并问是否合适；用户不认可时加 `--no-snow-pace` 重跑，报告里注明「未计入积雪减速」。
+
 ### 4. 检查坐标系检测结果（`meta.coord_check`）
 
 脚本默认按 WGS-84 读取并通过 DEM 海拔对照法检测坐标系，**检测到疑似 GCJ-02 时绝不自动纠偏**，而是照原样输出并在 `meta.coord_check` 中给出判定与误差证据（`as_is` 与 `if_gcj02` 的中位误差和相关系数 `r`）。
@@ -71,41 +75,73 @@ description: 户外徒步气象风控与装备决策：基于 GPX 轨迹或单�
 
 仅在用户明确同意后，追加 `--coord gcj02` 重跑脚本。
 
-### 5. 输出标准化四段简报
+### 5. 写简报并渲染 PDF
 
-严格按以下四段结构输出（手机可读、短句直给、数字带单位、风速用 **m/s**）：
+默认产出一份 A4 PDF（最多两页），聊天里只发三行摘要 + PDF。PDF 和 Markdown 降级版共用下面的六节结构（短句直给、数字带单位、风速用 **m/s**）。
 
 > **硬安全护栏（Safety Floor）**：只要 `safety_override_alerts` 数组**非空**，必须在整份报告的**第一行**用醒目警示列出所有触发红线，严禁被个人偏好淡化或覆盖。
+>
+> **单模型触发（`single_model_alerts`）**：`visibility`、`cape`、`freezing_level_height` 只有两家模型给值。脚本规定：有值模型 ≤2 家且只有 1 家越过红线阈值时，不进 `safety_override_alerts`，改打黄灯标签（`LOW_VISIBILITY_SINGLE_MODEL` / `CONVECTIVE_SINGLE_MODEL`），并在 `single_model_alerts` 写明是哪家、另一家读数多少。报告里照录这句话，不要自行升回红线，也不要省略。≥2 家同时越线才是红线。
 
-#### 一、顶部裁决
+> **用户口头补充装备时**：直接 patch `profile.md` 下方「真实装备库存清单」对应行（顶部 JSON 不动），格式固定为 `- 名称：有 / 暂无 / 未写（备注）`，名称用清单里已有的固定词。回复里一句话列出改动，并按新库存重跑脚本判装备缺口与裁决。
+
+#### 一、裁决与关键数
 - 明确给出：`GO（绿灯）` / `CAUTION（黄灯，附条件出行）` / `NO-GO（红灯，建议改期）`。
 - 用 **2 句话**说明决定性原因，**明确区分「安全风险」与「体验/偏好落空」**（例如安全可行但大概率白墙无景，须讲清属于体验落空而非致命风险）。
-- **装备适配联动规则**：若第四段核查发现存在未解决的 `REQUIRED` 必备装备缺口（如触发 `ICE_RISK` 却无冰爪、日落余量不足却无头灯、重装露营却无达标睡袋/帐篷），即使气象本身未触及红灯，顶部裁决也**必须**相应降级为 `CAUTION（补齐装备后可行）` 或 `NO-GO`。
-- 一行透明标注本次默认假设（出发时间、负重、队伍、模型组合、是否已加载 `profile.md`）。
+- **装备适配联动规则**：`gear_status.verdict_cap == "CAUTION"`（存在 `REQUIRED` 项库存为「暂无」）时，即使气象本身未触及红灯，裁决也**必须**降级为 `CAUTION（补齐装备后可行）` 或 `NO-GO`。
+- 一行透明标注本次默认假设（出发时间、负重、队伍、模型组合、是否已加载 `profile.md`、是否计入积雪减速）。
+- 关键数：距离/爬升、预计到终点（`eta_finish`）、**最晚折返时间**（`point_of_no_return.latest_turnaround`）、日落余量（`daylight_buffer_min`）。若 `topology_uncertain` 为真，注明「拓扑存疑」。
 
-#### 二、关键风险与时间卡点
-- 最差路段与核心风控 `flags`（依据 `references/risk_matrix.md`）。
-- 过去 48h 地面状态（`past_48h_ground`：暗冰 `ICE_RISK` / 泥泞 `MUD_RISK` / 积雪 `SNOW_COVER`）。
-- 多模型分歧点（`model_agreement` 为 `MEDIUM`/`LOW` 的时段，或 `POST_MIDPOINT_SPREAD` 后半程分歧；超过 72h 预报必须标注「临行前 12h 复跑」）。
-- **最晚折返时间**（`point_of_no_return.latest_turnaround`）与日落余量（`daylight_buffer_min`）；若 `topology_uncertain` 为真，注明「拓扑存疑」。
-- 如有 `scenery_info`（雾凇/云海/白化弱信号），作为 **INFO 景观看点**单列一句，注明不参与裁决（云海/白化须说明接口无云顶高度）。
+#### 二、降水（紧跟裁决，不得省略）
+直接用 `precip_timeline`（`route`）或 `days[].segments.*.precip`（`spot`），不要再去翻缓存：
+- 结论句照用 `conclusion` 的口径：时段、`models_reporting_precip`（n/4 家报了）、各家累计与峰值 mm/h、概率变化、其余几家读数。全为 0 也要写「全天干」。
+- 对上用户 ETA：用 `hours[].where` 说明「几点在哪个节点撞上降水」。
+- 相态看 `phase`；`freezing_precip_hours` 非空（`FREEZING_PRECIP` 标签）时单列一条：哪家模型、几点报冻毛毛雨/冻雨，并固定写动作建议「进入该路段**之前**就穿好冰爪」。
+- 注明取的是哪个格点（`grid_point`）。
 
-#### 三、时空节点速览表
+#### 三、节点速览表
 - **`route` 单日模式**：按时间顺序展示 `起点 → 垭口/山顶 → 折返临界点 → 终点`（重装加 `营地夜间`）的 **中位数预期值** 与 **最坏值（含高空风 `upper_wind_ms`）** 及模型一致性。
 - **`route` 多日模式**：按 `Day 1 → Camp 1 夜间 → Day 2 → ...` 逐日列出每日里程/爬升/日落余量、关键航点与**每一夜营地独立评估**（最低温、体感最低、最坏阵风、降雪与营地 flags）。
 - **`spot` 模式**：按日期横向对比每日风险等级、上午/午后/夜间三段的关键指标、模型一致性与景观看点，并给出首选日期。
 - 若存在 `low_sample_fields`（如仅两家模型有值的 `visibility`、`freezing_level_height`），在表下用一句话注明「样本偏少」；若 `meta.ele_source == "dem_fallback"`，注明轨迹缺海拔已由 90 m DEM 补全。
+- `median/worst_case.precip_window_mm` 是到达该节点前后各 1 h 的累计降水（中位 / 最湿的一家），不是全天量。
 
-#### 四、装备适配性核查（Checklist）与穿着策略
-综合脚本输出的 `gear_checklist`（已结合线路距离/爬升/日落余量 + 气象/路面/营地最坏值确定性生成）、`references/layering_guide.md` 与 `profile.md` 真实库存，拆分为两小块：
+#### 四、风险与时间卡点
+- 最差路段与核心风控 `flags`（依据 `references/risk_matrix.md`）。
+- 地面状态（`past_48h_ground`：暗冰 `ICE_RISK` / 泥泞 `MUD_RISK` / 积雪 `SNOW_COVER`）。`is_forecast == true`（`observed_ratio` < 0.5）时写成「行前 48 h（预报）」，不要说成实况。
+- 配速：`snow_pace.applied` 时写明乘了多少；没乘时写「未计入积雪减速」。
+- 折返规则：到 `latest_turnaround` 还没过 `point_of_no_return.km` 就原路下撤。
+- 多模型分歧点（`model_agreement` 为 `MEDIUM`/`LOW` 的时段，或 `POST_MIDPOINT_SPREAD` 后半程分歧；超过 72h 预报必须标注「临行前 12h 复跑」）。
+- 如有 `scenery_info`（雾凇/云海/白化弱信号），作为 **INFO 景观看点**单列一句，注明不参与裁决（云海/白化须说明接口无云顶高度）。
 
-1. **装备适配性核查 Checklist**（逐项对照 `gear_checklist` 与个人库存，明确给出「够不够」结论）：
-   - `- [x] ✅ 已适配`：库存明确覆盖该项规格（点名具体带哪件，如「700 蓬厚羽绒服」「3L 硬壳 + 雨裤」「冰爪 + 雪套」）。
-   - `- [ ] ⚠️ 需确认 / 边界适配`：库存未写明关键规格（如鞋防水/防滑等级、冰爪齿型、头灯流明与备用电池）或接近温标/防风边界，行前必须二次确认。
-   - `- [ ] ❌ 装备缺口`：库存缺失 `REQUIRED` 必带项（须标明缺口风险；存在未解决的 `REQUIRED` 缺口时须联动顶部裁决降级）。
-2. **动态 / 静态穿着切换策略**：明确行进层、暴露山脊防风层、停歇/垭口/营地静态保暖层的切换时机。
+#### 五、装备核查
+脚本已把 `gear_checklist` 每项的 `needs` 对上 `profile.md` 的三态库存，给出 `status` 和汇总 `gear_status`：
+- `ok` → `✅ 已适配`：点名具体带哪件（取 `inventory_notes`，如「700 蓬厚羽绒服」）。「有」只代表拥有，规格存疑时仍可改标 ⚠️（如鞋防水等级、冰爪与鞋的适配）。
+- `confirm` → `⚠️ 需确认`：有一项是「未写」或库存里没有，行前清点。
+- `gap` → `❌ 装备缺口`：有一项是「暂无」。`REQUIRED` 的缺口必须联动裁决降级（见 `gear_status.required_gaps`）；有 `fallback` 时照写替代方案（如防风手套缺时「至少带两副普通手套轮换」）。
+- 不要把同一件装备这次打 ⚠️、下次打 ❌：以脚本的 `status` 为准，只能往更严的方向调，并说明原因。
+
+#### 六、穿法
+动态 / 静态切换：行进层、暴露山脊防风层、停歇/垭口/营地静态保暖层分别在什么时候穿脱（依据 `references/layering_guide.md`）。
 
 > 末尾用一句话提醒：本判定不替代当地气象台官方预警（台风/暴雨/雷电/大风预警压过本地计算）与实地观察。
+
+#### 渲染 PDF
+1. 把分析 JSON 存成文件，再写一份 brief JSON（裁决、理由、降水补充、风险、装备、穿法，字段见 `scripts/render_report.py` 文件头）。
+2. 运行：
+   ```bash
+   python3 scripts/analyze_route.py route track.gpx --date 2026-12-17 > /tmp/analysis.json
+   python3 scripts/render_report.py /tmp/analysis.json --brief /tmp/brief.json --name 示例环线
+   ```
+   默认输出 `~/.config/hiking-weather-check/reports/<日期>_<线路名>.pdf`。返回 JSON 里 `pages` > 2 时精简 brief 后重渲染。
+3. 聊天里只发三行，再附 PDF：
+   - 裁决（含一句原因）
+   - 最晚折返时间（含折返点 km）
+   - 降水一句话（几家报了、什么时段、什么相态）
+4. **降级**：脚本退出码为 3（找不到 Chrome/Chromium 或转换失败）时，不发 PDF，改在聊天里按上面六节输出 Markdown 简报。用户明确要文字版时也走 Markdown。
+
+### 6. 行前复跑
+用户确认出行日期且距出发 ≥ 2 天时，问一句是否要在出发前一晚 20:00 自动复跑。用户同意后，用当前 Agent 环境支持的一次性定时任务（cron / 定时提醒）重跑同一命令，把新结果和本次结果比较，只推送变化项：裁决、降水结论、最晚折返时间。没有变化就发一句「复跑无变化」。不支持定时任务的环境，改为提醒用户出发前一晚自己发一次。
 
 ---
 
@@ -117,7 +153,7 @@ description: 户外徒步气象风控与装备决策：基于 GPX 轨迹或单�
 2. 个人舒适体感最低温和能接受的最大阵风大概是多少？有没有体验级一票否决项（如排斥白墙、泥泞或淋雨）？
 3. 常用核心服装与技术装备有哪些（硬壳、羽绒克重、冰爪、登山杖、露营睡袋温标等）？
 
-用户回复后，先运行 `python3 scripts/analyze_route.py calibrate --init`（或按 `references/profile_template.md`）生成 `~/.config/hiking-weather-check/profile.md`，再用 `calibrate --apply` 写入硬参数，并在下方 Markdown 填入软偏好与装备清单。
+用户回复后，先运行 `python3 scripts/analyze_route.py calibrate --init`（或按 `references/profile_template.md`）生成 `~/.config/hiking-weather-check/profile.md`，再用 `calibrate --apply` 写入硬参数，并在下方 Markdown 填入软偏好与装备清单（装备按 `- 名称：有 / 暂无 / 未写（备注）` 三态逐行写）。
 
 ### 行后复盘自校准
 当用户爬完后反馈实际耗时、实测 GPX、体感冷暖或新购装备时：
@@ -128,7 +164,8 @@ description: 户外徒步气象风控与装备决策：基于 GPX 轨迹或单�
 
 ## 文件索引
 
-- `scripts/analyze_route.py` —— 确定性计算引擎（Python 3.9+ 标准库，`route` / `spot` 双模式）
+- `scripts/analyze_route.py` —— 确定性计算引擎（Python 3.9+ 标准库，`route` / `spot` / `calibrate`）
+- `scripts/render_report.py` —— 把分析 JSON + brief 渲染成 A4 PDF（标准库 + 本机 Chrome headless；无 Chrome 时退回 Markdown）
 - `references/risk_matrix.md` —— 四层风控红绿灯标准、硬安全护栏与场景修正系数表
 - `references/layering_guide.md` —— 按温区、阵风（m/s）、降水/暗冰的分层穿衣策略
 - `references/profile_template.md` —— 冷启动建档用的个人画像模板

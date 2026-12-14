@@ -54,7 +54,12 @@
 | **导航与应急** | `WHITEOUT_POSSIBLE` / `LOW_VISIBILITY` / `solo` | 离线轨迹（手表/手机提前下载）+ 指北针 + 哨子 + 保温毯全部须确认就位 |
 | **重装露营系统** | `style == heavy_camp` 或存在营地夜间 | 睡袋舒适温标须 $\le$ 营地最低温 $-3^\circ\text{C}$；低温防潮垫 $R \ge 3.5$（$-10^\circ\text{C}$ 以下 $R \ge 4.5$）；阵风 $\ge 10.8\text{ m/s}$ 须抗风帐；无露营装备直接判 `❌ 严重缺口` |
 
-**联动原则**：只要存在未解决的 `REQUIRED` 装备缺口，即使气象本身为绿灯，最终裁决也必须降级为 `CAUTION（补齐后可行）` 或 `NO-GO`。
+| **手套** | 降雪 / 积雪，或阵风 $\ge 8\text{ m/s}$ | 防风/防水手套单列为 `REQUIRED`；库存「暂无」判 ❌，并提示「至少带两副普通手套轮换」 |
+| **急救包** | `ICE_RISK` / `SNOW_COVER` / `FREEZING_PRECIP` | 单列为 `REQUIRED`，最低配置：弹力绷带 + 碘伏棉签 + 止痛药（主要防崴脚）；只有创可贴按「暂无」处理 |
+
+**判定口径**：`gear_checklist` 每项带 `needs`（库存名称列表），脚本对照 `profile.md` 三态行给出 `status`：全部「有」为 `ok`（✅），任一「暂无」为 `gap`（❌），其余为 `confirm`（⚠️）。
+
+**联动原则**：只要存在 `REQUIRED` 的 `gap`（`gear_status.required_gaps` 非空，`verdict_cap == "CAUTION"`），即使气象本身为绿灯，最终裁决也必须降级为 `CAUTION（补齐后可行）` 或 `NO-GO`。
 
 ---
 
