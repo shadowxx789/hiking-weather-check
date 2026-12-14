@@ -47,7 +47,13 @@
 
 ## 简报结构（默认 A4 PDF）
 
-Agent 调用脚本后写一份 brief，由 `scripts/render_report.py` 渲染成最多两页的 A4 PDF（Chrome headless），聊天里只发三行：裁决、最晚折返时间、降水一句话。本机没有 Chrome/Chromium 时退回 Markdown，结构相同：
+Agent 调用脚本后写一份 brief，由 `scripts/render_report.py` 渲染成 PDF（Chrome headless），聊天里只发三行：裁决、最晚折返时间、降水一句话。版式有两个预设，渲染前 Agent 会先问你要哪个：
+
+- **手机版**（`--preset mobile`）：120 mm 宽单栏长页，正文 11 pt，手机上不用缩放。
+- **A4 打印版**（`--preset a4`）：A4 两页，适合打印。
+- 两份都要时用 `--preset both`。
+
+本机没有 Chrome/Chromium 时退回 Markdown，结构相同：
 
 1. **裁决与关键数**：`GO` / `CAUTION` / `NO-GO` 与决定性原因；距离/爬升、预计到终点、最晚折返、日落余量。命中 `safety_override_alerts` 时首行强警示；存在 `REQUIRED` 装备缺口时联动降级。
 2. **降水**：逐小时逐模型降水表（对上你几点在哪个节点），「n/4 家报了」的结论句，冻毛毛雨/冻雨单独提示。
@@ -65,7 +71,7 @@ hiking-weather-check/
 ├── SKILL.md                      # 核心入口：开放标准元数据、执行流程、两问纠偏与六节简报模板
 ├── scripts/
 │   ├── analyze_route.py          # 确定性计算引擎（纯 Python 3.9+ 标准库，route / spot / calibrate）
-│   └── render_report.py          # JSON + brief → A4 PDF（标准库 + 本机 Chrome headless，可选）
+│   └── render_report.py          # JSON + brief → PDF，手机版 / A4 两个预设（标准库 + 本机 Chrome headless，可选）
 └── references/
     ├── risk_matrix.md            # 四层风控红绿灯标准、硬安全护栏与场景修正系数表
     ├── layering_guide.md         # 分层穿衣策略与装备适配性核查 Checklist 映射标准
@@ -161,11 +167,11 @@ python3 scripts/analyze_route.py spot \
 
 ```bash
 python3 scripts/analyze_route.py route track.gpx --date 2026-12-19 > /tmp/analysis.json
-python3 scripts/render_report.py /tmp/analysis.json --brief /tmp/brief.json --name 线路名
-# → ~/.config/hiking-weather-check/reports/2026-12-19_线路名.pdf；无 Chrome 时退出码 3
+python3 scripts/render_report.py /tmp/analysis.json --brief /tmp/brief.json --name 线路名 --preset mobile
+# → ~/.config/hiking-weather-check/reports/2026-12-19_线路名_手机版.pdf；--preset a4 / both；无 Chrome 时退出码 3
 ```
 
-brief JSON 的字段见 `scripts/render_report.py` 文件头。
+brief JSON 的字段和字数上限见 `scripts/render_report.py` 文件头，超长字段会被截断并在 `warnings` 里列出。
 
 ### 4. 冷启动建档与行后自校准（`calibrate` 模式）
 

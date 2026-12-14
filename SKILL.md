@@ -77,7 +77,7 @@ description: 户外徒步气象风控与装备决策：基于 GPX 轨迹或单�
 
 ### 5. 写简报并渲染 PDF
 
-默认产出一份 A4 PDF（最多两页），聊天里只发三行摘要 + PDF。PDF 和 Markdown 降级版共用下面的六节结构（短句直给、数字带单位、风速用 **m/s**）。
+产出 PDF 简报，聊天里只发三行摘要 + PDF。版式有两个预设（手机版 / A4 打印版），渲染前先问用户要哪个，见下文「渲染 PDF」。PDF 和 Markdown 降级版共用下面的六节结构（短句直给、数字带单位、风速用 **m/s**）。
 
 > **硬安全护栏（Safety Floor）**：只要 `safety_override_alerts` 数组**非空**，必须在整份报告的**第一行**用醒目警示列出所有触发红线，严禁被个人偏好淡化或覆盖。
 >
@@ -127,13 +127,26 @@ description: 户外徒步气象风控与装备决策：基于 GPX 轨迹或单�
 > 末尾用一句话提醒：本判定不替代当地气象台官方预警（台风/暴雨/雷电/大风预警压过本地计算）与实地观察。
 
 #### 渲染 PDF
-1. 把分析 JSON 存成文件，再写一份 brief JSON（裁决、理由、降水补充、风险、装备、穿法，字段见 `scripts/render_report.py` 文件头）。
-2. 运行：
+1. **先问版式**：渲染前用一句话问用户要哪种，不要自己替用户选：
+   - `mobile` 手机版：120 mm 宽单栏长页，正文 11 pt，在手机上不用缩放就能读，适合在聊天软件里发送。
+   - `a4` 打印版：A4 两页，关键数四格并排、装备两栏，适合打印带走。
+   - `both`：两份都出。
+
+   用户在当前对话里已经选过，就沿用，不要每次都问。用户说「照旧」「和上次一样」时，用 `profile.md`「出行偏好」里记下的版式；没记过就再问一次，答复后把它写进 `profile.md`，格式为 `- 报告版式：mobile / a4 / both`。
+2. 把分析 JSON 存成文件，再写一份 brief JSON（字段和字数上限见 `scripts/render_report.py` 文件头）。brief 要短，裁决块才不会撑大：
+   - `verdict_tag` ≤ 10 字，放在裁决徽章旁，例如「补装备 + 时间压线」。
+   - `headline` ≤ 40 字，一句话结论。
+   - `reasons` ≤ 3 条，每条 ≤ 40 字，不要重复 headline。
+   - `key_metric` 指定要高亮的关键数（通常是决定裁决的那个，比如日落余量）。不填时，日落余量不足会自动高亮。
+   - `gear` 每条 ≤ 40 字，`mark` 用 `gap` / `confirm` / `ok`，渲染时按 ❌ → ⚠️ → ✅ 排序。
+
+   超长的字段会被截断，并在返回 JSON 的 `warnings` 里列出。看到 `warnings` 就改短 brief 再渲染一次，不要把带「…」的版本发出去。
+3. 运行：
    ```bash
    python3 scripts/analyze_route.py route track.gpx --date 2026-12-17 > /tmp/analysis.json
-   python3 scripts/render_report.py /tmp/analysis.json --brief /tmp/brief.json --name 示例环线
+   python3 scripts/render_report.py /tmp/analysis.json --brief /tmp/brief.json --name 示例环线 --preset mobile
    ```
-   默认输出 `~/.config/hiking-weather-check/reports/<日期>_<线路名>.pdf`。返回 JSON 里 `pages` > 2 时精简 brief 后重渲染。
+   输出到 `~/.config/hiking-weather-check/reports/<日期>_<线路名>_手机版.pdf` 或 `_A4.pdf`。手机版是一张按内容裁高的长页，没有页数限制。A4 版在返回 JSON 里出现 `warning`（超过 2 页）时精简 brief 后重渲染。
 3. 聊天里只发三行，再附 PDF：
    - 裁决（含一句原因）
    - 最晚折返时间（含折返点 km）
@@ -165,7 +178,7 @@ description: 户外徒步气象风控与装备决策：基于 GPX 轨迹或单�
 ## 文件索引
 
 - `scripts/analyze_route.py` —— 确定性计算引擎（Python 3.9+ 标准库，`route` / `spot` / `calibrate`）
-- `scripts/render_report.py` —— 把分析 JSON + brief 渲染成 A4 PDF（标准库 + 本机 Chrome headless；无 Chrome 时退回 Markdown）
+- `scripts/render_report.py` —— 把分析 JSON + brief 渲染成 PDF，含手机版 / A4 打印版两个预设（标准库 + 本机 Chrome headless；无 Chrome 时退回 Markdown）
 - `references/risk_matrix.md` —— 四层风控红绿灯标准、硬安全护栏与场景修正系数表
 - `references/layering_guide.md` —— 按温区、阵风（m/s）、降水/暗冰的分层穿衣策略
 - `references/profile_template.md` —— 冷启动建档用的个人画像模板
