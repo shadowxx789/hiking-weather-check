@@ -1,11 +1,17 @@
 ---
 name: hiking-weather-check
-description: 徒步天气决策：按路线最高点海拔取预报，出「走 / 改条件走 / 别去」判定与折返时钟。Use when 用户问某座山、某条线某天能不能去、要不要改期、该带什么装备。
+description: 徒步天气决策：按最高点海拔取预报，出 go/改条件/no-go 与折返时钟。Use when 问某座山某天能不能去。
 ---
 
 # 徒步天气决策
 
 一个只在**决策**上发力的 skill。取数、算指标交给 `scripts/hike_weather.py`，判断和措辞交给你。
+
+## When to Use
+
+- 用户问某座山、某条线、某个周末「能不能去」「要不要改期」「该带什么」
+- 用户要的是一句 go / no-go，而不是一份天气数据
+- 用户已经在山上、在犹豫是否下撤——这时只给折返时刻加一条最硬的证据，不要发完整报告
 
 ## 核心立场
 
@@ -99,3 +105,5 @@ python3 scripts/hike_weather.py --lat 30.1328 --lon 118.1637 --elev 1864 \
 - `scripts/hike_weather.py` —— 取数与规则体检（Python 3.8+，无依赖，Open-Meteo 免 key）
 - `references/decision-rules.md` —— 阈值表与依据
 - `references/gear-matrix.md` —— 条件到装备增量的映射
+- `references/open-meteo-api.md` —— 接口的坑（多模型键名、elevation 降尺度、日期范围空窗、字段名与各模型 null 覆盖、多点批量）与改脚本的验收清单
+- `references/gpx-coordinates.md` —— GPX 是 WGS-84 还是 GCJ-02 的判定法（DEM 海拔对照）、已实测来源、纠偏公式
