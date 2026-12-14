@@ -1,26 +1,71 @@
 # hiking-weather-check
 
-**跨 Agent 户外徒步气象风控 Skill** —— 基于 **Open-Meteo 四模型 + 高空气压层** 与 **GPX 轨迹**，输出 `GO / CAUTION / NO-GO` 裁决、最晚折返点、时空节点速览与个人装备对账单。
+**跨 Agent 户外徒步气象风控 Skill** —— 基于 **Open-Meteo 四模型 + 高空气压层** 与 **GPX 轨迹**，输出 `GO / CAUTION / NO-GO` 裁决、最晚折返点、时空节点速览与**综合线路+天气的装备适配性核查 Checklist**。
 
 > 大多数户外事故不是因为预报不准，而是因为拿山下城市的预报决定了山脊上的行程。
 
+---
+
+## 一键让你的 Agent 安装（Copy 给 AI Agent）
+
+直接复制下面这段内容发给你的 AI Agent（Claude Code、Codex、OpenCode、Cursor、Gemini CLI、GitHub Copilot、Hermes 等），它会自动完成安装、自检并准备好帮你评估路线：
+
+```text
+请帮我安装并配置开源徒步气象风控 Skill：https://github.com/shadowxx789/hiking-weather-check
+
+按以下步骤执行：
+1. 根据你当前所在的 Agent 环境选择对应的全局 Skill 目录（如果只需要在当前项目生效，可使用项目级路径）：
+   - Claude Code:     ~/.claude/skills/hiking-weather-check
+   - OpenAI Codex:    ~/.agents/skills/hiking-weather-check
+   - OpenCode:        ~/.agents/skills/hiking-weather-check 或 ~/.claude/skills/hiking-weather-check
+   - Cursor:          ~/.agents/skills/hiking-weather-check 或 ~/.cursor/skills/hiking-weather-check
+   - Gemini CLI:      ~/.agents/skills/hiking-weather-check 或 ~/.gemini/skills/hiking-weather-check
+   - GitHub Copilot:  ~/.copilot/skills/hiking-weather-check
+   - Hermes:          ~/.hermes/skills/hiking-weather-check（也可克隆到别处后软链到此路径）
+2. 克隆仓库到所选目录（若目录已存在且是该仓库，则执行 git pull 更新到最新）：
+   git clone https://github.com/shadowxx789/hiking-weather-check.git <TARGET_SKILL_DIR>
+3. 本 Skill 仅依赖 Python 3.9+ 标准库（无需 pip install，无需 Open-Meteo API key）。请运行自检确认脚本可执行：
+   python3 <TARGET_SKILL_DIR>/scripts/analyze_route.py --help
+4. 阅读 <TARGET_SKILL_DIR>/SKILL.md 了解完整触发条件、四段简报结构、坐标系两问流程与装备适配性核查规则。
+5. 检查 ~/.config/hiking-weather-check/profile.md 是否存在：
+   - 若不存在，请告诉我可以用 `python3 <TARGET_SKILL_DIR>/scripts/analyze_route.py calibrate --init` 初始化个人画像，或先直接评估路线并在结束后引导我建档。
+6. 完成后向我汇报安装路径、Python 自检结果，以及接下来我直接发 GPX 轨迹或山峰名称即可开始使用。
+```
+
+---
+
 ## 核心特点
 
-1. **计算与推理分离**：轨迹去噪平滑、DEM 坐标系检测、拓扑识别、5–8 关键航点抽稀、Naismith ETA、四模型中位数/最坏值/分歧度、硬安全红线与**综合线路+天气的装备适配性核查清单（`gear_checklist`）**全部由 `scripts/analyze_route.py` 确定性计算，输出紧凑 JSON；Agent 结合 `profile.md` 真实库存逐项核查装备是否足够。
+1. **计算与推理分离**：轨迹去噪平滑（70 m 距离窗口）、DEM 坐标系对照检测、拓扑识别（`out_and_back` / `loop` / `traverse`）、5–8 关键航点抽稀、Naismith + 陡降修正 ETA、四模型中位数/最坏值/分歧度、硬安全红线与**装备适配性核查清单（`gear_checklist`）**全部由 `scripts/analyze_route.py` 确定性计算，输出紧凑 JSON；Agent 只负责结合 `profile.md` 真实库存与个人偏好做综合研判。
 2. **零第三方依赖**：纯 Python 3.9+ 标准库（无需 `pip install`、无需 API key），适配各类受限 Agent 沙箱环境。
-3. **四模型 + 高空气压层**：一次 HTTP GET 批量拉取 `ecmwf_ifs025`、`gfs_seamless`、`icon_seamless`、`cma_grapes_global`，按最高海拔自动附加 `850hPa` / `700hPa` / `600hPa` 高空风温，并附带 `past_days=2` 判断暗冰与泥泞。
+3. **四模型 + 高空气压层**：一次 HTTP GET 批量拉取 `ecmwf_ifs025`、`gfs_seamless`、`icon_seamless`、`cma_grapes_global`，按最高海拔自动附加 `850hPa` / `700hPa` / `600hPa` 高空风温，并固定附带 `past_days=2` 判断暗冰、积雪与泥泞。
 4. **防呆安全护栏（Safety Floor）**：个人偏好可收紧舒适阈值，但严禁静默覆盖致命级气象红线（强雷暴、暴露极端阵风、强湿冷失温、能见度 < 200 m、暴雨山洪、营地夜间极端天气）。
+5. **装备适配性核查 Checklist 与联动裁决**：综合线路里程/爬升/日落余量/海拔 + 天气与路面最坏值生成 `REQUIRED` / `RECOMMENDED` 装备核查清单，与个人库存逐项对账（`✅ 已适配` / `⚠️ 需确认` / `❌ 装备缺口`）；若存在未解决的 `REQUIRED` 必备缺口，顶部裁决必须相应降级。
+6. **多日营地拆分与行后自校准**：支持按 `--camps` > GPX `<wpt>` 营地标记 > `--max-day-hours` 三级优先级拆分多日行程并逐夜独立评估 20:00–07:00 营地气象；支持用实测轨迹一键平滑校准 `pace_factor`。
+
+---
+
+## 四段标准化简报结构
+
+Agent 调用脚本后，默认按以下四段输出（手机可读、结论先行、风速统一 `m/s`）：
+
+1. **顶部裁决**：明确给出 `GO（绿灯）` / `CAUTION（黄灯，附条件出行）` / `NO-GO（红灯，建议改期）`，2 句话讲清决定性原因（明确区分「安全风险」与「观景/体验落空」）；命中 `safety_override_alerts` 时首行强警示；存在 `REQUIRED` 装备缺口时联动降级。
+2. **关键风险与时间卡点**：最差路段、过去 48h 暗冰/泥泞/积雪预判、多模型分歧点、**最晚折返时刻**与日落余量，以及仅作 `INFO` 参考的雾凇/云海景观看点。
+3. **时空节点速览表**：按时间顺序展示各航点（或每日上午/午后/夜间、多日营地夜间）的中位数预期值、最坏值（含高空风）与模型一致性。
+4. **装备适配性核查（Checklist）与穿着策略**：对照 `~/.config/hiking-weather-check/profile.md` 真实库存逐项核查是否够用（`✅ / ⚠️ / ❌`），并给出动态行进层与静态保暖层的切换策略。
+
+---
 
 ## 目录结构
 
 ```text
 hiking-weather-check/
-├── SKILL.md                      # 核心入口：开放标准元数据、执行流程与四段简报模板
+├── SKILL.md                      # 核心入口：开放标准元数据、执行流程、两问纠偏与四段简报模板
 ├── scripts/
-│   └── analyze_route.py          # 确定性计算引擎（纯 Python 标准库，支持 route / spot 双模式）
+│   └── analyze_route.py          # 确定性计算引擎（纯 Python 3.9+ 标准库，route / spot / calibrate）
 └── references/
-    ├── risk_matrix.md            # 分级风控红绿灯标准、硬安全护栏与场景修正系数表
-    ├── layering_guide.md         # 按温区、阵风（m/s）、降水/暗冰的分层穿衣参考
+    ├── risk_matrix.md            # 四层风控红绿灯标准、硬安全护栏与场景修正系数表
+    ├── layering_guide.md         # 分层穿衣策略与装备适配性核查 Checklist 映射标准
     ├── profile_template.md       # 冷启动建档用的默认个人画像模板
     ├── open-meteo-api.md         # Open-Meteo 多模型接口实测要点与坑位记录
     └── gpx-coordinates.md        # GPX 坐标系 DEM 对照判定法与 GCJ-02 纠偏公式
@@ -30,18 +75,15 @@ hiking-weather-check/
 
 ```text
 ~/.config/hiking-weather-check/
-├── profile.md                    # 顶部 JSON 硬参数 + 下方 Markdown 软偏好与装备库存清单
+├── profile.md                    # 顶部 JSON 硬参数 + 下方 Markdown 软偏好与真实装备库存清单
 └── cache/                        # 按「网格 + 日期 + 模型」本地缓存（TTL 2 小时）
 ```
 
-## 快速开始
+---
+
+## 命令行用法（独立运行）
 
 无需 API key、无需安装依赖、Python 3.9+：
-
-```bash
-git clone https://github.com/shadowxx789/hiking-weather-check.git
-cd hiking-weather-check
-```
 
 ### 1. GPX 轨迹评估（`route` 模式，支持单日与多日营地拆分）
 
@@ -50,14 +92,14 @@ cd hiking-weather-check
 python3 scripts/analyze_route.py route /path/to/track.gpx \
   --date 2026-12-19 --start-time 07:30 --style day_light --party group
 
-# 多日重装（按 --camps 指定里程/营地名；省略则按 GPX <wpt> 营地标记或每日工时自动切分）
+# 多日重装（营地拆分优先级：--camps 里程或 <wpt> 名 > GPX <wpt> 营地标记 > --max-day-hours 自动切分）
 python3 scripts/analyze_route.py route /path/to/multi_day.gpx \
   --date 2026-12-19 --style heavy_camp --party solo --camps 10.5,22.0
 ```
 
-- 默认按 WGS-84 读取并通过 Open-Meteo `/v1/elevation` 做 DEM 海拔对照检测坐标系；检测到疑似 GCJ-02 时**不自动纠偏**，由 Agent 向用户确认来源后再加 `--coord gcj02` 重跑（不修改原文件）。
+- 默认按 WGS-84 读取并通过 Open-Meteo `/v1/elevation` 做 DEM 海拔对照检测坐标系；检测到疑似 GCJ-02 时**不自动纠偏**，由 Agent 按顺序确认导出源与是否纠偏后再加 `--coord gcj02` 重跑（绝不修改原文件）。
 - 若 GPX 缺失 `<ele>`，自动调用 Open-Meteo `/v1/elevation` 补全海拔并标注 `ele_source: "dem_fallback"`。
-- 支持 `--style day_light|multi_hut|heavy_camp` 与 `--party solo|group|beginner` 动态叠加场景修正；多日行程按营地拆分并逐夜独立评估 20:00–07:00 营地低温、阵风与降雪。
+- 支持 `--style day_light|multi_hut|heavy_camp`、`--party solo|group|beginner` 与 `--use-gpx-time`。
 
 ### 2. 无轨迹单点多日挑窗口（`spot` 模式）
 
@@ -67,7 +109,7 @@ python3 scripts/analyze_route.py spot \
   --date 2026-12-16 --days 3 --name 黄山
 ```
 
-实测输出摘要（2026-12-14 拉取 12-16 ~ 12-18 黄山 1864 m 四模型，风速单位 m/s）：
+实测输出摘要（2026-12-14 拉取 12-16 ~ 12-18 黄山 1864 m 四模型，风速单位 `m/s`）：
 
 ```json
 {
@@ -99,6 +141,11 @@ python3 scripts/analyze_route.py spot \
         "night":     { "window": "18:00-05:00", "median": { "temp_c": -9.3, "apparent_c": -13.2, "gust_ms": 4.7 } }
       }
     }
+  ],
+  "gear_checklist": [
+    { "item": "3L 防水硬壳冲锋衣 + 防水雨裤 + 密封袋装备用干内层/干袜 + 背包防雨罩", "category": "clothing", "priority": "REQUIRED" },
+    { "item": "高蓬厚羽绒服（静态保暖）+ 双层防风手套 + 护耳保暖帽/面罩 + 保温杯热水", "category": "clothing", "priority": "REQUIRED" },
+    { "item": "冰爪 + 登山杖", "category": "footwear_traction", "priority": "REQUIRED" }
   ]
 }
 ```
@@ -112,6 +159,8 @@ python3 scripts/analyze_route.py calibrate --init
 # 根据实测轨迹自动计算并平滑更新 pace_factor（安全保留下方 Markdown 装备库）
 python3 scripts/analyze_route.py calibrate --gpx /path/to/actual.gpx --apply
 ```
+
+---
 
 ## 跨 Agent 兼容与部署路径
 
@@ -127,6 +176,8 @@ python3 scripts/analyze_route.py calibrate --gpx /path/to/actual.gpx --apply
 | **Claude Code** | `.claude/skills/` | `~/.claude/skills/` |
 | **Hermes** | — | `~/.hermes/skills/`（可用软链 `ln -s "$(pwd)" ~/.hermes/skills/hiking-weather-check`，软链在仓库外，不破坏目录自包含） |
 
+---
+
 ## 已知局限与免责声明
 
 - 气象模型网格分辨率有限（ECMWF ~9 km、GFS ~13 km），微地形沟谷涡流或背风涡无法从网格预报获取；`spot` 模式请尽量提供实测山顶海拔。
@@ -136,3 +187,7 @@ python3 scripts/analyze_route.py calibrate --gpx /path/to/actual.gpx --apply
 ## License
 
 MIT © 2026 Eric Wang
+
+---
+
+<sub>English: A cross-agent hiking weather risk & gear suitability skill (`agentskills.io` compatible, zero dependencies, Python 3.9+ stdlib). Parses GPX routes (elevation smoothing, DEM coordinate check, topology detection, multi-day camp splitting, Naismith ETA) or single peaks, fetches 4 Open-Meteo models + pressure-level upper winds + 48h ground state, enforces hard safety guardrails, and generates a route+weather Gear Suitability Checklist reconciled against your local `profile.md`. Data: Open-Meteo (CC-BY 4.0).</sub>
