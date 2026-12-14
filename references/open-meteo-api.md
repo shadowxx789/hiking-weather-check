@@ -1,6 +1,6 @@
 # Open-Meteo 取数与维护要点
 
-`scripts/hike_weather.py` 依赖的接口约定，以及改这个脚本时会踩的坑。数据源免费、免 key，所以这些约定基本不会被账号问题打断，但会被参数细节打断。
+`scripts/analyze_route.py` 依赖的接口约定，以及改这个脚本时会踩的坑。数据源免费、免 key，所以这些约定基本不会被账号问题打断，但会被参数细节打断。
 
 ## 接口
 
@@ -9,7 +9,7 @@ https://api.open-meteo.com/v1/forecast
 https://api.open-meteo.com/v1/elevation   # 单独端点，只回地面高程
 ```
 
-关键参数：`latitude` `longitude` `elevation` `hourly` `daily` `models` `forecast_days` `timezone` `wind_speed_unit=kmh`。
+关键参数：`latitude` `longitude` `elevation` `hourly` `daily` `models` `past_days` `forecast_days` `timezone` `wind_speed_unit=ms`。
 
 ## 坑 1：`models=` 会给 hourly 和 daily 的每个字段加后缀
 
@@ -91,5 +91,5 @@ LCL(m) ≈ 125 × (T − Td)           # 抬升凝结高度，相对当前取数
 
 1. 三种地形档各跑一次（`trail` / `ridge` / `alpine`），确认判定会分化——全绿或全红说明阈值没生效。
 2. 跑一次 `--scan`，确认逐日表里出现不同的触发项组合。
-3. 阈值改动必须同步 `references/decision-rules.md` 的依据段落；两处不同步，文档就在骗下一个读者。
+3. 阈值改动必须同步 `references/risk_matrix.md` 的依据段落；两处不同步，文档就在骗下一个读者。
 4. 文档里的任何实测数字，都是从当场运行里抄出来的，并留下复现命令。先写正文后补测量，留下的就是编造的数字。

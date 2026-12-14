@@ -1,143 +1,122 @@
 # hiking-weather-check
 
-**徒步天气决策 skill** —— 不告诉你天气，告诉你**去还是不去**。
+**跨 Agent 户外徒步气象风控 Skill** —— 基于 **Open-Meteo 四模型 + 高空气压层** 与 **GPX 轨迹**，输出 `GO / CAUTION / NO-GO` 裁决、最晚折返点、时空节点速览与个人装备对账单。
 
-> 大多数户外事故不是因为预报不准，而是因为拿山下的预报决定了山上的行程。
+> 大多数户外事故不是因为预报不准，而是因为拿山下城市的预报决定了山脊上的行程。
 
-## 它解决什么
+## 核心特点
 
-你查了明天的天气：多云，8°C，微风。听起来不错。
+1. **计算与推理分离**：轨迹去噪平滑、DEM 坐标系检测、拓扑识别、5–8 关键航点抽稀、Naismith ETA、四模型中位数/最坏值/分歧度与硬安全红线全部由 `scripts/analyze_route.py` 确定性计算，输出紧凑 JSON；Agent 只负责结合个人画像与装备库存做综合研判。
+2. **零第三方依赖**：纯 Python 3.9+ 标准库（无需 `pip install`、无需 API key），适配各类受限 Agent 沙箱环境。
+3. **四模型 + 高空气压层**：一次 HTTP GET 批量拉取 `ecmwf_ifs025`、`gfs_seamless`、`icon_seamless`、`cma_grapes_global`，按最高海拔自动附加 `850hPa` / `700hPa` / `600hPa` 高空风温，并附带 `past_days=2` 判断暗冰与泥泞。
+4. **防呆安全护栏（Safety Floor）**：个人偏好可收紧舒适阈值，但严禁静默覆盖致命级气象红线（强雷暴、暴露极端阵风、强湿冷失温、能见度 < 200 m、暴雨山洪、营地夜间极端天气）。
 
-但你要走的是海拔 1864 m 的山脊。那里的同一时刻是 **−9°C，阵风 40 km/h，能见度 800 m，正在结冰**。
+## 目录结构
 
-同一份预报，两个世界。这个工具做的事很简单：
+```text
+hiking-weather-check/
+├── SKILL.md                      # 核心入口：开放标准元数据、执行流程与四段简报模板
+├── scripts/
+│   └── analyze_route.py          # 确定性计算引擎（纯 Python 标准库，支持 route / spot 双模式）
+└── references/
+    ├── risk_matrix.md            # 分级风控红绿灯标准、硬安全护栏与场景修正系数表
+    ├── layering_guide.md         # 按温区、阵风（m/s）、降水/暗冰的分层穿衣参考
+    ├── profile_template.md       # 冷启动建档用的默认个人画像模板
+    ├── open-meteo-api.md         # Open-Meteo 多模型接口实测要点与坑位记录
+    └── gpx-coordinates.md        # GPX 坐标系 DEM 对照判定法与 GCJ-02 纠偏公式
+```
 
-1. **按路线最高点取数**，不是城市、不是山脚（Open-Meteo `elevation=` 降尺度）
-2. **多模型取中位数**，并把模型之间的分歧度标出来——分歧大就说明这份预报不足以定生死
-3. **跑一套预先钉死的阈值**，输出 `BLOCK / WARN / INFO`，而不是「风力较大」
-4. **给出折返时钟**——日落减下撤耗时，到点无论走到哪，掉头
+用户私有数据（跨 Agent 共享，不随 Skill 更新覆盖）：
 
-最终判定仍是人的事。它只保证证据不被漏看、阈值不被现场打折。
+```text
+~/.config/hiking-weather-check/
+├── profile.md                    # 顶部 JSON 硬参数 + 下方 Markdown 软偏好与装备库存清单
+└── cache/                        # 按「网格 + 日期 + 模型」本地缓存（TTL 2 小时）
+```
 
 ## 快速开始
 
-无需 API key、无需安装依赖、Python 3.8+。
+无需 API key、无需安装依赖、Python 3.9+：
 
 ```bash
 git clone https://github.com/shadowxx789/hiking-weather-check.git
 cd hiking-weather-check
-
-python3 scripts/hike_weather.py \
-  --lat 30.1328 --lon 118.1637 \
-  --elev 1864 \
-  --date 2026-12-15 \
-  --window 08:00-16:00 \
-  --exposure ridge \
-  --descent-hours 3 \
-  --name 黄山
 ```
 
-输出：
-
-```markdown
-# 徒步天气判定 · 黄山
-
-- 坐标 30.1328, 118.1637 ｜ 取数海拔 **1864 m**（路线最高点，不是山下城市）
-- 日期 2026-12-15 ｜ 时段 08:00-16:00 ｜ 地形暴露度 ridge ｜ 下撤耗时 3.0 h
-- 模型 ecmwf_ifs025, gfs_seamless, icon_seamless（取中位数；分歧度单独标注）
-
-## 判定：可行，但必须改条件
-
-- ⚠️ COLD 2026-12-15T09:00 体感 -13.4°C —— 需备厚抓绒/羽绒，缩短暴露。
-- ⚠️ CLOUD_BASE 2026-12-15T09:00 云底约 1914 m，你自己就在 1864 m —— 大概率走在云里，白墙风险。
-- ⚠️ MODEL_SPREAD 模型分歧大（气温 ±0.4°C，降水概率 ±49%）—— 此预报不足以定生死，临行前 12h 复跑。
-- ⚠️ ICE 2026-12-15T12:00 低温降水/冻雨 —— 石阶、铁链、树根结冰，滑坠风险陡增。需冰爪，或改走土路。
-
-## 折返时钟
-
-- 日出 06:55 ｜ 日落 17:08（可用日照 10.2 h）
-- **建议折返点：12:38**（日落 17:08 − 下撤 3.0h）
-- 绝对底线：14:08。到点无论走到哪，掉头。
-```
-
-（中间省略逐小时表，实际输出里有时段每个小时的温度、体感、降水、风、阵风、能见度、CAPE、云底、天气码。）
-
-## 常用姿势
-
-**这周哪天最合适**
+### 1. GPX 轨迹评估（`route` 模式）
 
 ```bash
-python3 scripts/hike_weather.py --lat 27.4561 --lon 114.1763 --elev 1918 \
-  --name 武功山 --scan 7
+python3 scripts/analyze_route.py route /path/to/track.gpx \
+  --date 2026-12-19 --start-time 07:30 --style day_light --party group
 ```
 
-出逐日判定表，直接排序挑日子。
+- 默认按 WGS-84 读取并通过 Open-Meteo `/v1/elevation` 做 DEM 海拔对照检测坐标系；检测到疑似 GCJ-02 时**不自动纠偏**，由 Agent 向用户确认来源后再加 `--coord gcj02` 重跑（不修改原文件）。
+- 支持 `--style day_light|multi_hut|heavy_camp` 与 `--party solo|group|beginner` 动态叠加场景修正。
 
-**机器可读**
+### 2. 无轨迹单点多日挑窗口（`spot` 模式）
 
 ```bash
-python3 scripts/hike_weather.py ... --json
+python3 scripts/analyze_route.py spot \
+  --lat 30.1328 --lon 118.1637 --elev 1864 \
+  --date 2026-12-16 --days 3 --name 黄山
 ```
 
-## 参数
+实测输出摘要（2026-12-14 拉取 12-16 ~ 12-18 黄山 1864 m 四模型，风速单位 m/s）：
 
-| 参数 | 说明 | 默认 |
-|---|---|---|
-| `--lat` `--lon` | 路线最高点或中心坐标 | 必填 |
-| `--elev` | 路线最高点海拔（米）。**填实测值**，别用 DEM 返回值 | 自动查 DEM |
-| `--date` | `YYYY-MM-DD` | 首日（今天） |
-| `--window` | `HH:MM-HH:MM` 实际上山时段 | `06:00-17:00` |
-| `--exposure` | `trail` / `ridge` / `alpine` 地形暴露度 | `ridge` |
-| `--descent-hours` | 从最高点撤到安全处的小时数 | `2.0` |
-| `--scan N` | 扫未来 N 天，逐日判定 | 关 |
-| `--models` | Open-Meteo 模型列表 | `ecmwf_ifs025,gfs_seamless,icon_seamless` |
-| `--json` | JSON 输出 | 关 |
-
-## 判定口径
-
-排序即权重，前面一项足够否决后面全部：
-
-**雷暴 → 风 → 失温 → 能见度/白墙 → 结冰 → 累计降水**
-
-阈值表和依据见 [`references/decision-rules.md`](references/decision-rules.md)。装备增量的映射见 [`references/gear-matrix.md`](references/gear-matrix.md)。
-
-几条硬规矩：
-
-- **超过 72 小时的预报只给倾向，不给结论。** 必须写「临行前 12h 复跑」。
-- **脚本不查官方预警。** 台风、暴雨、雷电预警必须自己去查，查到就压过一切本地计算。
-- **阈值不许现场改。** 「就这一次」正是阈值存在的理由。
-
-## 作为 Hermes skill 使用
-
-这个仓库本身就是一个 skill。装进 Hermes：
-
-```bash
-ln -s "$(pwd)" ~/.hermes/skills/hiking-weather-check
+```json
+{
+  "meta": {
+    "mode": "spot",
+    "name": "黄山",
+    "ele_m": 1864,
+    "pressure_levels": ["850hPa"],
+    "models": ["ecmwf_ifs025", "gfs_seamless", "icon_seamless", "cma_grapes_global"]
+  },
+  "safety_override_alerts": [
+    "2026-12-17 午后: 能见度低于 200 m（160 m）——导航失效红线。",
+    "2026-12-18 上午: 能见度低于 200 m（80 m）——导航失效红线。"
+  ],
+  "past_48h_ground": {
+    "precip_mm": 8.9,
+    "snowfall_cm": 1.0,
+    "min_temp_c": -11.7,
+    "surface_flags": ["ICE_RISK"]
+  },
+  "days": [
+    {
+      "date": "2026-12-16",
+      "risk_level": "CAUTION",
+      "model_agreement": "LOW",
+      "segments": {
+        "morning":   { "window": "06:00-12:00", "median": { "temp_c": -9.6, "apparent_c": -14.1, "gust_ms": 5.5 } },
+        "afternoon": { "window": "12:00-18:00", "median": { "temp_c": -8.8, "apparent_c": -13.2, "gust_ms": 5.1 } },
+        "night":     { "window": "18:00-05:00", "median": { "temp_c": -9.3, "apparent_c": -13.2, "gust_ms": 4.7 } }
+      }
+    }
+  ]
+}
 ```
 
-之后直接问「这周末黄山能去吗」，agent 会读 `SKILL.md` 并按流程跑脚本、写判定书。
+## 跨 Agent 兼容与部署路径
 
-非 Hermes 用户也能用：`SKILL.md` 就是一份人可读的决策流程，脚本是独立的命令行工具。
+本 Skill 仅使用开放标准（`agentskills.io`）核心字段（`name`、`description`），目录完全自包含，可直接拷贝或安装到主流 Agent：
 
-## 已知局限
+| 主流 Agent | 项目级路径 | 全局个人路径 |
+| :--- | :--- | :--- |
+| **OpenAI Codex** | `.agents/skills/` | `~/.agents/skills/` |
+| **OpenCode** | `.agents/skills/` 或 `.claude/skills/` | `~/.agents/skills/` 或 `~/.claude/skills/` |
+| **Cursor** | `.agents/skills/`、`.cursor/skills/` | `~/.agents/skills/`、`~/.cursor/skills/` |
+| **Gemini CLI** | `.agents/skills/` 或 `.gemini/skills/` | `~/.agents/skills/` 或 `~/.gemini/skills/` |
+| **GitHub Copilot** | `.agents/skills/`、`.github/skills/` | `~/.copilot/skills/` |
+| **Claude Code** | `.claude/skills/` | `~/.claude/skills/` |
+| **Hermes** | — | `~/.hermes/skills/`（可用软链 `ln -s "$(pwd)" ~/.hermes/skills/hiking-weather-check`，软链在仓库外，不破坏目录自包含） |
 
-- 地形分辨率：ECMWF ~9 km、GFS ~13 km，真实山脊可能比网格平均高几百米
-- `--elev` 填错，整份判定全错。这是唯一的强依赖
-- 微地形（沟谷涡流、背风涡）无法从网格预报得到
-- 不覆盖雪崩、落石、涉水、岩壁保护——这些不是气象问题
+## 已知局限与免责声明
 
-## 数据来源
-
-天气预报来自 [Open-Meteo](https://open-meteo.com/)，CC-BY 4.0，免费无 key。请遵守其使用条款（非商业用途限 10,000 次/日）。
-
-## 免责声明
-
-这是决策辅助工具，不是安全保证。山里的天气比预报快，云在长就是征兆，不用等它长完。任何输出都不替代官方气象预警、专业向导和你的实地判断。
+- 气象模型网格分辨率有限（ECMWF ~9 km、GFS ~13 km），微地形沟谷涡流或背风涡无法从网格预报获取；`spot` 模式请尽量提供实测山顶海拔。
+- 数据来源：[Open-Meteo](https://open-meteo.com/)（CC-BY 4.0，免 key，非商业用途请遵守其日额度条款）。
+- 本工具仅作决策辅助，**不替代当地气象台官方预警（台风/暴雨/雷电/大风预警压过本地计算）、专业向导与实地观察**。
 
 ## License
 
 MIT © 2026 Eric Wang
-
----
-
-<sub>English: A hiking weather decision skill. Fetches forecasts **at your route's high point** (not the city), takes a multi-model median with disagreement scoring, runs fixed go/no-go thresholds, and computes a turnaround clock. Not a weather app — a decision gate. `SKILL.md` is the agent playbook; `scripts/hike_weather.py` is a standalone CLI. Data: Open-Meteo (CC-BY 4.0).</sub>
