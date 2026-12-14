@@ -6,21 +6,15 @@
 
 ---
 
-## 安装（复制给你的 AI Agent）
+## 安装
 
-把下面这段发给你用的 AI Agent，它会自己完成安装和自检：
+把这句话发给你的 AI Agent：
 
 ```text
-请安装徒步气象风控 Skill：https://github.com/shadowxx789/hiking-weather-check
-
-1. 把仓库 git clone 到你的全局 Skill 目录，目录名用 hiking-weather-check。已存在就 git pull 更新。
-2. 自检：python3 scripts/analyze_route.py --help 和 python3 scripts/render_report.py --help 都能运行。只需要 Python 3.9+，不用 pip install，不用 API key。
-3. 告诉我本机有没有 Chrome 或 Chromium。有就能出 PDF 简报，没有就改发 Markdown。
-4. 读 SKILL.md。如果 ~/.config/hiking-weather-check/profile.md 不存在，提醒我可以先建个人档案，也可以直接开始评估。
-5. 汇报安装路径和自检结果。之后我发 GPX 轨迹（或山峰名称）和出行日期就能用。
+请安装这个 Skill：https://github.com/shadowxx789/hiking-weather-check ，按仓库里的 INSTALL.md 操作。
 ```
 
-各 Agent 的 Skill 目录见下文「[跨 Agent 兼容与部署路径](#跨-agent-兼容与部署路径)」。
+Agent 会自己完成克隆、自检和环境检查，具体步骤写在 [`INSTALL.md`](INSTALL.md)。以后要更新，就让它「更新 hiking-weather-check」。
 
 ---
 
@@ -72,6 +66,7 @@ PDF 和 Markdown 降级版都按下面六节输出（风速统一 `m/s`）：
 
 ```text
 hiking-weather-check/
+├── INSTALL.md                    # 给 Agent 看的安装与更新步骤
 ├── SKILL.md                      # 核心入口：执行流程、坐标系两问、六节简报与 PDF 版式规则
 ├── scripts/
 │   ├── analyze_route.py          # 确定性计算引擎（纯 Python 3.9+ 标准库，route / spot / calibrate）
