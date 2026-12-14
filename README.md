@@ -6,33 +6,21 @@
 
 ---
 
-## 一键让你的 Agent 安装（Copy 给 AI Agent）
+## 安装（复制给你的 AI Agent）
 
-直接复制下面这段内容发给你的 AI Agent（Claude Code、Codex、OpenCode、Cursor、Gemini CLI、GitHub Copilot、Hermes 等），它会自动完成安装、自检并准备好帮你评估路线：
+把下面这段发给你用的 AI Agent，它会自己完成安装和自检：
 
 ```text
-请帮我安装并配置开源徒步气象风控 Skill：https://github.com/shadowxx789/hiking-weather-check
+请安装徒步气象风控 Skill：https://github.com/shadowxx789/hiking-weather-check
 
-按以下步骤执行：
-1. 根据你当前所在的 Agent 环境选择对应的全局 Skill 目录（如果只需要在当前项目生效，可使用项目级路径）：
-   - Claude Code:     ~/.claude/skills/hiking-weather-check
-   - OpenAI Codex:    ~/.agents/skills/hiking-weather-check
-   - OpenCode:        ~/.agents/skills/hiking-weather-check 或 ~/.claude/skills/hiking-weather-check
-   - Cursor:          ~/.agents/skills/hiking-weather-check 或 ~/.cursor/skills/hiking-weather-check
-   - Gemini CLI:      ~/.agents/skills/hiking-weather-check 或 ~/.gemini/skills/hiking-weather-check
-   - GitHub Copilot:  ~/.copilot/skills/hiking-weather-check
-   - Hermes:          ~/.hermes/skills/hiking-weather-check（也可克隆到别处后软链到此路径）
-2. 克隆仓库到所选目录（若目录已存在且是该仓库，则执行 git pull 更新到最新）：
-   git clone https://github.com/shadowxx789/hiking-weather-check.git <TARGET_SKILL_DIR>
-3. 本 Skill 的计算部分仅依赖 Python 3.9+ 标准库（无需 pip install，无需 Open-Meteo API key）。请运行自检确认脚本可执行：
-   python3 <TARGET_SKILL_DIR>/scripts/analyze_route.py --help
-   python3 <TARGET_SKILL_DIR>/scripts/render_report.py --help
-   PDF 简报需要本机已安装 Chrome 或 Chromium；没有也能用，Agent 会改发 Markdown 简报。请告诉我本机是否找到了 Chrome/Chromium。
-4. 阅读 <TARGET_SKILL_DIR>/SKILL.md 了解完整触发条件、六节简报结构、PDF 版式预设、坐标系两问流程与装备核查规则。
-5. 检查 ~/.config/hiking-weather-check/profile.md 是否存在：
-   - 若不存在，请告诉我可以用 `python3 <TARGET_SKILL_DIR>/scripts/analyze_route.py calibrate --init` 初始化个人画像，或先直接评估路线并在结束后引导我建档。
-6. 完成后向我汇报安装路径、Python 自检结果、是否找到 Chrome，以及接下来我直接发 GPX 轨迹（或山峰名称）和出行日期即可开始使用。
+1. 把仓库 git clone 到你的全局 Skill 目录，目录名用 hiking-weather-check。已存在就 git pull 更新。
+2. 自检：python3 scripts/analyze_route.py --help 和 python3 scripts/render_report.py --help 都能运行。只需要 Python 3.9+，不用 pip install，不用 API key。
+3. 告诉我本机有没有 Chrome 或 Chromium。有就能出 PDF 简报，没有就改发 Markdown。
+4. 读 SKILL.md。如果 ~/.config/hiking-weather-check/profile.md 不存在，提醒我可以先建个人档案，也可以直接开始评估。
+5. 汇报安装路径和自检结果。之后我发 GPX 轨迹（或山峰名称）和出行日期就能用。
 ```
+
+各 Agent 的 Skill 目录见下文「[跨 Agent 兼容与部署路径](#跨-agent-兼容与部署路径)」。
 
 ---
 
@@ -251,7 +239,7 @@ python3 scripts/analyze_route.py calibrate --gpx /path/to/actual.gpx --apply
 | **Gemini CLI** | `.agents/skills/` 或 `.gemini/skills/` | `~/.agents/skills/` 或 `~/.gemini/skills/` |
 | **GitHub Copilot** | `.agents/skills/`、`.github/skills/` | `~/.copilot/skills/` |
 | **Claude Code** | `.claude/skills/` | `~/.claude/skills/` |
-| **Hermes** | — | `~/.hermes/skills/`（可用软链 `ln -s "$(pwd)" ~/.hermes/skills/hiking-weather-check`，软链在仓库外，不破坏目录自包含） |
+| **Hermes** | — | `~/.hermes/skills/` |
 
 ---
 
