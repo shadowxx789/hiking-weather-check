@@ -6,7 +6,7 @@
 
 ## 核心特点
 
-1. **计算与推理分离**：轨迹去噪平滑、DEM 坐标系检测、拓扑识别、5–8 关键航点抽稀、Naismith ETA、四模型中位数/最坏值/分歧度与硬安全红线全部由 `scripts/analyze_route.py` 确定性计算，输出紧凑 JSON；Agent 只负责结合个人画像与装备库存做综合研判。
+1. **计算与推理分离**：轨迹去噪平滑、DEM 坐标系检测、拓扑识别、5–8 关键航点抽稀、Naismith ETA、四模型中位数/最坏值/分歧度、硬安全红线与**综合线路+天气的装备适配性核查清单（`gear_checklist`）**全部由 `scripts/analyze_route.py` 确定性计算，输出紧凑 JSON；Agent 结合 `profile.md` 真实库存逐项核查装备是否足够。
 2. **零第三方依赖**：纯 Python 3.9+ 标准库（无需 `pip install`、无需 API key），适配各类受限 Agent 沙箱环境。
 3. **四模型 + 高空气压层**：一次 HTTP GET 批量拉取 `ecmwf_ifs025`、`gfs_seamless`、`icon_seamless`、`cma_grapes_global`，按最高海拔自动附加 `850hPa` / `700hPa` / `600hPa` 高空风温，并附带 `past_days=2` 判断暗冰与泥泞。
 4. **防呆安全护栏（Safety Floor）**：个人偏好可收紧舒适阈值，但严禁静默覆盖致命级气象红线（强雷暴、暴露极端阵风、强湿冷失温、能见度 < 200 m、暴雨山洪、营地夜间极端天气）。

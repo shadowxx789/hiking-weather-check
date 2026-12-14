@@ -1829,6 +1829,222 @@ def _pick_worst_camp_night(nights: List[Dict[str, Any]]) -> Dict[str, Any]:
     return max(nights, key=severity)
 
 
+def build_gear_checklist(
+    style: str,
+    party: str,
+    high_altitude: bool,
+    max_ele_m: float,
+    past_48h: Dict[str, Any],
+    windows: List[Dict[str, Any]],
+    camp_nights: List[Dict[str, Any]],
+    distance_km: Optional[float] = None,
+    elevation_gain_m: Optional[float] = None,
+    est_hours: Optional[float] = None,
+    min_daylight_buffer_min: Optional[int] = None,
+    required_buffer_min: int = 60,
+    start_before_sunrise: bool = False,
+) -> List[Dict[str, str]]:
+    """
+    Deterministically derive a Gear Suitability Checklist from route geometry,
+    daylight margin, weather worst_case, past 48h ground state, and camp nights.
+    The LLM reconciles each REQUIRED / RECOMMENDED item against profile.md inventory.
+    """
+    all_flags = set(past_48h.get("surface_flags") or [])
+    min_app: Optional[float] = None
+    max_gust = 0.0
+    max_precip = 0.0
+
+    for w in windows:
+        for fl in (w.get("flags") or []):
+            all_flags.add(fl)
+        wc = w.get("worst_case") or {}
+        a = wc.get("apparent_c")
+        if a is not None and (min_app is None or a < min_app):
+            min_app = float(a)
+        g = wc.get("gust_ms")
+        if g is not None:
+            max_gust = max(max_gust, float(g))
+        p = wc.get("precip_mm")
+        if p is not None:
+            max_precip = max(max_precip, float(p))
+
+    items: List[Dict[str, str]] = []
+    has_poles = False
+
+    def add(item: str, category: str, priority: str, reason: str) -> None:
+        items.append({
+            "item": item,
+            "category": category,
+            "priority": priority,
+            "reason": reason,
+        })
+
+    # 1. Waterproof / windproof shell & wet-cold protection
+    wet_cold = (
+        "HYPOTHERMIA_WET_COLD" in all_flags
+        or "HEAVY_PRECIP" in all_flags
+        or "MODERATE_PRECIP" in all_flags
+        or max_precip >= 5.0
+    )
+    if wet_cold:
+        add(
+            "3L 防水硬壳冲锋衣 + 防水雨裤 + 密封袋装备用干内层/干袜 + 背包防雨罩",
+            "clothing",
+            "REQUIRED",
+            "存在湿冷失温/显著降水风险（窗口最坏降水 %.1f mm%s）"
+            % (max_precip, "，体感最低 %.1f°C" % min_app if min_app is not None else ""),
+        )
+    elif max_gust >= 8.0 or any(f in all_flags for f in ("HIGH_WIND", "HIGH_WIND_FOR_HEAVY_PACK", "EXTREME_WIND")) or max_precip >= 1.0:
+        add(
+            "防风防水硬壳冲锋衣",
+            "clothing",
+            "REQUIRED",
+            "最坏阵风 %.1f m/s 或有降水，山脊/垭口需直接作为行进防风层" % max_gust,
+        )
+    else:
+        add(
+            "轻量防风外壳/硬壳",
+            "clothing",
+            "RECOMMENDED",
+            "山地天气多变，保留基础防风防雨冗余",
+        )
+
+    # 2. Thermal layering (dynamic mid-layer + static down insulation)
+    if min_app is not None and min_app <= 5.0:
+        add(
+            "速干/美利奴羊毛内层 + 透气抓绒/动态棉行进中层",
+            "clothing",
+            "REQUIRED",
+            "最坏体感 %.1f°C，行进需兼顾排汗与保暖防失温" % min_app,
+        )
+    if min_app is not None and min_app <= -8.0:
+        add(
+            "高蓬厚羽绒服（静态保暖）+ 双层防风手套 + 护耳保暖帽/面罩 + 保温杯热水",
+            "clothing",
+            "REQUIRED",
+            "最坏体感低至 %.1f°C，停歇/山顶/垭口极易快速失温与冻伤" % min_app,
+        )
+    elif min_app is not None and min_app <= 0.0:
+        add(
+            "羽绒服（静态保暖，停歇即穿）+ 保暖帽 + 防风手套",
+            "clothing",
+            "REQUIRED",
+            "最坏体感 %.1f°C，停下 3 分钟内需穿静态保暖层" % min_app,
+        )
+
+    if max_gust >= 13.9 or "EXTREME_WIND" in all_flags:
+        add(
+            "防风镜/雪镜",
+            "clothing",
+            "RECOMMENDED",
+            "最坏阵风 %.1f m/s（≥7 级），暴露山脊保护眼部防吹袭" % max_gust,
+        )
+
+    # 3. Footwear, traction & snow/mud protection
+    if "ICE_RISK" in all_flags:
+        has_poles = True
+        add(
+            "冰爪 + 登山杖",
+            "footwear_traction",
+            "REQUIRED",
+            "触发暗冰/冻雨风险（ICE_RISK），陡降、石阶、树根段防滑坠必备",
+        )
+    if "SNOW_COVER" in all_flags or "SNOWFALL" in all_flags:
+        add(
+            "雪套 + 防水防滑徒步鞋 + 防紫外线墨镜",
+            "footwear_traction",
+            "REQUIRED",
+            "过去 48h 积雪 %.1f cm 或时段有降雪，防止进雪湿脚与雪盲" % (past_48h.get("snowfall_cm") or 0.0),
+        )
+    elif "MUD_RISK" in all_flags:
+        has_poles = True
+        add(
+            "深齿防滑徒步鞋 + 雪套 + 登山杖 + 备用干袜",
+            "footwear_traction",
+            "RECOMMENDED",
+            "过去 48h 累计降水 %.1f mm（MUD_RISK），泥泞湿滑易摔倒并拖慢配速" % (past_48h.get("precip_mm") or 0.0),
+        )
+
+    if not has_poles and ((elevation_gain_m or 0) >= 800 or (distance_km or 0) >= 12.0):
+        add(
+            "登山杖",
+            "footwear_traction",
+            "RECOMMENDED",
+            "线路强度较高（%.1f km / 爬升 %.0f m），陡降段保护膝盖与维持平衡"
+            % (distance_km or 0.0, elevation_gain_m or 0.0),
+        )
+
+    # 4. Lighting, navigation & emergency baseline (route daylight + visibility)
+    tight_daylight = (
+        (min_daylight_buffer_min is not None and min_daylight_buffer_min < required_buffer_min)
+        or start_before_sunrise
+    )
+    if tight_daylight:
+        reason = (
+            "计划出发早于日出，需摸黑行进"
+            if start_before_sunrise
+            else "预计日落余量 %d min < 安全缓冲 %d min，存在摸黑下山风险"
+            % (min_daylight_buffer_min or 0, required_buffer_min)
+        )
+        add("头灯 + 备用电池/充电宝", "navigation_lighting", "REQUIRED", reason)
+    else:
+        add("头灯 + 充电宝", "navigation_lighting", "RECOMMENDED", "延误下撤时的基础夜间照明冗余")
+
+    if any(f in all_flags for f in ("WHITEOUT_POSSIBLE", "LOW_VISIBILITY")) or party == "solo":
+        add(
+            "离线轨迹（已提前下载）+ 指北针 + 救生哨 + 急救保温毯",
+            "navigation_lighting",
+            "REQUIRED",
+            "存在低能见度/白墙风险或独行场景，离线导航与应急自救缺一不可",
+        )
+    else:
+        add(
+            "离线轨迹 + 基础急救包/保温毯",
+            "safety_emergency",
+            "REQUIRED",
+            "山区常规离线导航与应急失温兜底",
+        )
+
+    # 5. Hydration & nutrition sized to route length/duration
+    if est_hours is not None and (est_hours >= 6.0 or (distance_km or 0) >= 14.0):
+        water_note = "≥2.0L 饮水（低温配保温杯热水）+ 电解质与高热量路粮" if (min_app is not None and min_app <= 0.0) else "≥2.0L 饮水 + 电解质与足量路粮"
+        add(
+            water_note,
+            "safety_emergency",
+            "REQUIRED",
+            "预计耗时 %.1f h（%.1f km），需足量补水防疲劳与抽筋" % (est_hours, distance_km or 0.0),
+        )
+
+    # 6. High altitude (> 3500 m)
+    if high_altitude:
+        add(
+            "高倍防晒 + 唇膏 + 防紫外线墨镜 + 高反应急预案",
+            "safety_emergency",
+            "REQUIRED",
+            "最高海拔 %.0f m（>3500 m），强紫外线与高海拔体能衰减叠加" % max_ele_m,
+        )
+
+    # 7. Heavy camp overnight system requirements
+    if style == "heavy_camp" or camp_nights:
+        camp_temps = [c["min_temp_c"] for c in camp_nights if c.get("min_temp_c") is not None]
+        camp_gusts = [c["worst_gust_ms"] for c in camp_nights if c.get("worst_gust_ms") is not None]
+        min_ct = min(camp_temps) if camp_temps else (min_app if min_app is not None else 0.0)
+        max_cg = max(camp_gusts) if camp_gusts else max_gust
+        bag_limit = int(math.floor(min_ct - 3.0))
+        r_req = "R≥4.5" if min_ct <= -10.0 else ("R≥3.5" if min_ct <= 0.0 else "R≥2.5")
+        tent_spec = "四季抗风帐（双交叉/强防风结构）" if max_cg >= 10.8 else "三季及以上防风自立帐"
+        add(
+            "重装露营系统：%s + 舒适温标≤%d°C 睡袋 + %s 防潮垫 + 炉具" % (tent_spec, bag_limit, r_req),
+            "camp",
+            "REQUIRED",
+            "重装露营夜间最低 %.1f°C、最坏阵风 %.1f m/s，须满足温标与抗风余量" % (min_ct, max_cg),
+        )
+
+    prio_order = {"REQUIRED": 0, "RECOMMENDED": 1, "OPTIONAL": 2}
+    items.sort(key=lambda x: prio_order.get(x["priority"], 9))
+    return items
+
+
 def run_route(args: argparse.Namespace) -> Dict[str, Any]:
     date_str = args.date or (datetime.date.today() + datetime.timedelta(days=1)).isoformat()
     start_h, start_m = _parse_hhmm(args.start_time)
@@ -2086,12 +2302,37 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
         if gpx_recorded_h is not None:
             route_summary["gpx_recorded_hours"] = gpx_recorded_h
 
+        day_bufs = [
+            d["summary"]["daylight_buffer_min"]
+            for d in days_out
+            if d["summary"].get("daylight_buffer_min") is not None
+        ]
+        all_multi_wps = [w for d in days_out for w in d["waypoints"]]
+        max_day_h = max(d["summary"]["naismith_est_hours"] for d in days_out)
+        max_day_km = max(d["summary"]["distance_km"] for d in days_out)
+        max_day_gain = max(d["summary"]["elevation_gain_m"] for d in days_out)
+        gear_checklist = build_gear_checklist(
+            style=args.style,
+            party=args.party,
+            high_altitude=high_altitude,
+            max_ele_m=max_ele,
+            past_48h=past_48h,
+            windows=all_multi_wps,
+            camp_nights=camp_nights_all,
+            distance_km=max_day_km,
+            elevation_gain_m=max_day_gain,
+            est_hours=max_day_h,
+            min_daylight_buffer_min=min(day_bufs) if day_bufs else None,
+            required_buffer_min=req_sunset_buf,
+        )
+
         out_multi: Dict[str, Any] = {
             "meta": meta_obj,
             "safety_override_alerts": all_overrides,
             "route_summary": route_summary,
             "past_48h_ground": past_48h,
             "days": days_out,
+            "gear_checklist": gear_checklist,
         }
         if camp_nights_all:
             out_multi["camp_night"] = _pick_worst_camp_night(camp_nights_all)
@@ -2233,12 +2474,35 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
     if gpx_recorded_h is not None:
         route_summary["gpx_recorded_hours"] = gpx_recorded_h
 
+    sunrise_str = daily_end.get("sunrise")
+    start_before_sr = False
+    if sunrise_str:
+        sr_dt = datetime.datetime.fromisoformat(sunrise_str)
+        start_before_sr = start_dt < (sr_dt - datetime.timedelta(minutes=15))
+
+    gear_checklist = build_gear_checklist(
+        style=args.style,
+        party=args.party,
+        high_altitude=high_altitude,
+        max_ele_m=max_ele,
+        past_48h=past_48h,
+        windows=waypoints_out,
+        camp_nights=[camp_night_obj] if camp_night_obj is not None else [],
+        distance_km=round(cum_m[-1] / 1000.0, 2),
+        elevation_gain_m=round(ele_gain),
+        est_hours=round(cum_hours[-1], 2),
+        min_daylight_buffer_min=daylight_buffer_min,
+        required_buffer_min=req_sunset_buf,
+        start_before_sunrise=start_before_sr,
+    )
+
     out = {
         "meta": meta_obj,
         "safety_override_alerts": all_overrides,
         "route_summary": route_summary,
         "past_48h_ground": past_48h,
         "waypoints": waypoints_out,
+        "gear_checklist": gear_checklist,
     }
     if camp_night_obj is not None:
         out["camp_night"] = camp_night_obj
@@ -2490,11 +2754,30 @@ def run_spot(args: argparse.Namespace) -> Dict[str, Any]:
         "profile_loaded": profile_loaded,
     }
 
+    spot_windows: List[Dict[str, Any]] = []
+    for d in days_out:
+        spot_windows.append(d["segments"]["morning"])
+        spot_windows.append(d["segments"]["afternoon"])
+        if args.style == "heavy_camp":
+            spot_windows.append(d["segments"]["night"])
+
+    gear_checklist = build_gear_checklist(
+        style=args.style,
+        party=args.party,
+        high_altitude=high_altitude,
+        max_ele_m=ele_m,
+        past_48h=past_48h,
+        windows=spot_windows,
+        camp_nights=[],
+        required_buffer_min=int(round(profile["sunset_buffer_min"])) + (30 if args.party == "solo" else 0),
+    )
+
     return {
         "meta": meta_obj,
         "safety_override_alerts": all_overrides,
         "past_48h_ground": past_48h,
         "days": days_out,
+        "gear_checklist": gear_checklist,
     }
 
 
