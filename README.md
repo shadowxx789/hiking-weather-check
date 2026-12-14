@@ -1,96 +1,102 @@
 # hiking-weather-check
 
-**跨 Agent 户外徒步气象风控 Skill**：基于 **Open-Meteo 四模型 + 高空气压层** 与 **GPX 轨迹**，给出 `GO / CAUTION / NO-GO` 裁决、逐小时逐模型降水、最晚折返时间、节点速览和对照你个人库存的装备核查，并渲染成手机版或 A4 版 PDF 简报。
+English | [简体中文](README.zh-CN.md)
 
-> 大多数户外事故不是因为预报不准，而是因为拿山下城市的预报决定了山脊上的行程。
+**An Agent Skill for hiking weather risk and gear checks.** Give your AI agent a GPX track (or a peak) and a date. It pulls four Open-Meteo forecast models and returns a `GO / CAUTION / NO-GO` verdict, hour-by-hour precipitation, a latest turnaround time and a gear check against your own inventory, rendered as a phone-friendly or A4 PDF brief.
+
+Works with Claude Code, Codex, Cursor and other agents that support the [Agent Skills](https://agentskills.io) standard.
+
+> Most mountain accidents don't happen because the forecast was wrong. They happen because a city forecast was used to plan a ridge.
+
+> **Language note:** the skill's prompts, report text and script output are in Simplified Chinese. The agent can translate the brief for you, but field values and the PDF layout are Chinese.
 
 ---
 
-## 安装
+## Install
 
-把这句话发给你的 AI Agent：
+Send this sentence to your AI agent:
 
 ```text
-请安装这个 Skill：https://github.com/shadowxx789/hiking-weather-check ，按仓库里的 INSTALL.md 操作。
+Please install this skill: https://github.com/shadowxx789/hiking-weather-check — follow INSTALL.md in the repo.
 ```
 
-Agent 会自己完成克隆、自检和环境检查，具体步骤写在 [`INSTALL.md`](INSTALL.md)。以后要更新，就让它「更新 hiking-weather-check」。
+The agent clones the repo, runs the self-checks and checks your environment. The steps are in [`INSTALL.md`](INSTALL.md). To update later, ask it to "update hiking-weather-check".
 
 ---
 
-## 使用流程
+## How it works
 
-1. 把 GPX 轨迹（或山峰名称 + 海拔）和出行日期发给 Agent。没给日期时，Agent 会先问一句，不会自己猜。
-2. Agent 运行 `scripts/analyze_route.py` 拉取四家模型预报并算出裁决依据。
-3. 渲染前 Agent 会问你要哪种版式：**手机版**、**A4 打印版**，或两份都要。选过一次后同一对话里沿用，也可以记进 `profile.md`。
-4. 聊天里收到三行摘要（裁决、最晚折返时间、降水一句话）和 PDF。
-5. 行后把实测轨迹或耗时发给 Agent，它会校准你的个人配速。
-
----
-
-## 核心特点
-
-1. **计算与推理分离**：轨迹平滑（70 m 距离窗口）、DEM 坐标系检测、拓扑识别（`out_and_back` / `loop` / `traverse`）、5–8 个关键航点、Naismith + 陡降修正 ETA、四模型中位数/最坏值/分歧度、硬安全红线、降水时间线和装备核查全部由 `scripts/analyze_route.py` 确定性计算。Agent 只负责结合你的偏好写结论。
-2. **零第三方依赖**：计算部分是纯 Python 3.9+ 标准库，无需 `pip install`、无需 API key。PDF 渲染使用本机已装的 Chrome/Chromium，没有时退回 Markdown。
-3. **四模型 + 高空气压层**：一次 HTTP GET 批量拉取 `ecmwf_ifs025`、`gfs_seamless`、`icon_seamless`、`cma_grapes_global`，按最高海拔附加 `850hPa` / `700hPa` / `600hPa` 高空风温，并附带 `past_days=2` 判断暗冰、积雪与泥泞。
-4. **降水逐模型拆开看**：按小时列出四家各自的降水量、概率、降雪和相态，对上你那一小时走到哪个节点，结论写成「午后 1/4 家报小雪，GFS 累计 2.7 mm，ECMWF / ICON 为 0」。冻毛毛雨、冻雨单独标出是哪家、几点报的。
-5. **硬安全红线不可覆盖**：个人偏好只能收紧阈值，不能放过致命级红线（强雷暴、极端阵风、强湿冷失温、能见度 < 200 m、暴雨山洪、营地夜间极端天气）。能见度、CAPE、冻结层这类只有两家模型给值的字段，单家越线降为黄灯并注明是哪家，两家都越线才算红线。
-6. **积雪减速计入 ETA**：按行前 48 h 降雪分档放慢配速，最晚折返时间随之重算；也可以用 `--no-snow-pace` 关闭。
-7. **装备对照你的真实库存**：`profile.md` 里每件装备标「有 / 暂无 / 未写」，脚本据此给出 ✅ / ⚠️ / ❌。必带项是「暂无」时，裁决最高只能是 `CAUTION`。积雪或大风天会把手套、急救包单独列出。
-8. **多日营地拆分与行后自校准**：按 `--camps` > GPX `<wpt>` 营地标记 > `--max-day-hours` 的优先级拆分多日行程，逐夜评估 20:00–07:00 营地气象；可用实测轨迹平滑校准 `pace_factor`。
+1. Send the agent a GPX track (or a peak name + elevation) and the trip date. If you leave out the date, the agent asks for it instead of guessing.
+2. The agent runs `scripts/analyze_route.py`, which fetches the four models and computes everything the verdict depends on.
+3. Before rendering, the agent asks which layout you want: **mobile**, **A4 print**, or both. Your choice is reused for the rest of the conversation and can be saved in `profile.md`.
+4. You get a three-line summary in chat (verdict, latest turnaround, one line on precipitation) plus the PDF.
+5. After the hike, send the agent your recorded track or actual time and it recalibrates your personal pace.
 
 ---
 
-## 简报结构
+## Features
 
-PDF 和 Markdown 降级版都按下面六节输出（风速统一 `m/s`）：
+1. **Computation is separate from judgement.** Track smoothing (70 m distance window), DEM-based coordinate check, topology detection (`out_and_back` / `loop` / `traverse`), 5–8 key waypoints, Naismith ETA with a steep-descent correction, four-model median / worst case / spread, hard safety alerts, the precipitation timeline and the gear check are all computed deterministically by `scripts/analyze_route.py`. The agent only writes the conclusions, taking your preferences into account.
+2. **No third-party dependencies.** The computation is pure Python 3.9+ standard library: no `pip install`, no API key. PDF rendering uses a locally installed Chrome/Chromium and falls back to Markdown without one.
+3. **Four models plus upper air.** One HTTP GET fetches `ecmwf_ifs025`, `gfs_seamless`, `icon_seamless` and `cma_grapes_global`, adds `850hPa` / `700hPa` / `600hPa` wind and temperature based on the route's highest point, and includes `past_days=2` to judge ice, snow cover and mud.
+4. **Precipitation broken down by model.** Each hour lists every model's amount, probability, snowfall and phase, matched to where you'll be on the route at that hour. The summary reads like "afternoon: 1 of 4 models reports light snow, GFS 2.7 mm total, ECMWF / ICON 0". Freezing drizzle and freezing rain are flagged separately with the model and hour.
+5. **Hard safety alerts can't be overridden.** Personal settings can only tighten thresholds. They can't silence fatal-level alerts: thunderstorms, extreme gusts, severe wet-cold hypothermia, visibility < 200 m, flash-flood rainfall, extreme camp nights. For fields only two models provide (visibility, CAPE, freezing level), a single model crossing the line becomes a yellow warning that names the model; it takes two models to trigger a red alert.
+6. **Snow cover slows the ETA.** Pace is slowed in tiers based on snowfall in the 48 h before the trip, and the latest turnaround is recalculated. `--no-snow-pace` turns this off.
+7. **Gear checked against what you actually own.** Each item in `profile.md` is marked 有 (have) / 暂无 (don't have) / 未写 (not recorded), and the script turns that into ✅ / ⚠️ / ❌. If a required item is "don't have", the verdict is capped at `CAUTION`. On snowy or windy days, gloves and the first-aid kit are listed on their own.
+8. **Multi-day trips and post-hike calibration.** Multi-day routes are split by `--camps` > GPX `<wpt>` camp markers > `--max-day-hours`, and each camp night (20:00–07:00) is evaluated separately. A recorded track recalibrates `pace_factor` with exponential smoothing.
 
-1. **裁决与关键数**：`GO` / `CAUTION` / `NO-GO`、一句话结论和最多三条原因；距离/爬升、预计到终点、最晚折返、日落余量，决定裁决的那个数会高亮。命中硬安全红线时排在全文第一行。
-2. **降水**：逐小时逐模型降水表（连续无降水的时段合并成一行）、「n/4 家报了」的结论句、冻毛毛雨/冻雨提示，以及单模型触发的说明。
-3. **节点速览**：各节点的到达时间、最坏体感、最坏阵风和路面状态，配海拔剖面图（标折返线和暗冰节点）。
-4. **风险与时间卡点**：最难路段、行前 48 h 地面状态（是预报还是实况会注明）、积雪配速修正、模型分歧大的时段。
-5. **装备核查**：按 ❌ → ⚠️ → ✅ 排序，缺口附替代方案。
-6. **穿法**：行进层、山脊防风层、停歇保暖层的切换时机。
+---
 
-### 两个版式预设
+## The brief
 
-| 预设 | 参数 | 版面 | 适合 |
+Both the PDF and the Markdown fallback use these six sections (wind always in `m/s`):
+
+1. **Verdict and key numbers.** `GO` / `CAUTION` / `NO-GO`, a one-line conclusion and up to three reasons; distance/gain, ETA at the finish, latest turnaround, daylight margin. The number that drives the verdict is highlighted. Hard safety alerts go on the very first line.
+2. **Precipitation.** An hourly per-model table (dry stretches collapsed into one row), an "n of 4 models" summary, freezing-precipitation warnings and any single-model notes.
+3. **Waypoints.** Arrival time, worst feels-like temperature, worst gust and ground condition at each node, with an elevation profile marking the turnaround line and icy nodes.
+4. **Risks and time limits.** The hardest section, ground conditions in the 48 h before (marked as forecast or observed), the snow pace adjustment and periods where models disagree.
+5. **Gear check.** Sorted ❌ → ⚠️ → ✅, with a workaround for each gap.
+6. **Layering.** When to switch between the moving layer, the ridge wind layer and the static warm layer.
+
+### Layout presets
+
+| Preset | Flag | Layout | Best for |
 | :--- | :--- | :--- | :--- |
-| 手机版 | `--preset mobile` | 120 mm 宽单栏，正文 11 pt，整份是一张按内容裁高的长页 | 在手机或聊天软件里看，不用缩放 |
-| A4 打印版 | `--preset a4` | A4 竖版，关键数四格并排、装备两栏，最多 2 页 | 打印带走 |
-| 两份都要 | `--preset both` | 同时输出上面两份 | |
+| Mobile | `--preset mobile` | 120 mm wide, single column, 11 pt body, one long page trimmed to content | Reading on a phone or in a chat app without zooming |
+| A4 print | `--preset a4` | A4 portrait, four key numbers in a row, two-column gear list, max 2 pages | Printing |
+| Both | `--preset both` | Both files at once | |
 
 ---
 
-## 目录结构
+## Repository layout
 
 ```text
 hiking-weather-check/
-├── INSTALL.md                    # 给 Agent 看的安装与更新步骤
-├── SKILL.md                      # 核心入口：执行流程、坐标系两问、六节简报与 PDF 版式规则
+├── INSTALL.md                    # Install and update steps for agents
+├── SKILL.md                      # Entry point: workflow, coordinate questions, brief and PDF layout rules
 ├── scripts/
-│   ├── analyze_route.py          # 确定性计算引擎（纯 Python 3.9+ 标准库，route / spot / calibrate）
-│   └── render_report.py          # 分析 JSON + brief → PDF，手机版 / A4 两个预设（需本机 Chrome/Chromium）
+│   ├── analyze_route.py          # Deterministic engine (Python 3.9+ stdlib; route / spot / calibrate)
+│   └── render_report.py          # Analysis JSON + brief → PDF, mobile / A4 presets (needs local Chrome/Chromium)
 └── references/
-    ├── risk_matrix.md            # 红绿灯标准、硬安全红线、单模型规则、积雪配速与场景修正系数
-    ├── layering_guide.md         # 分层穿衣策略与装备核查口径
-    ├── profile_template.md       # 冷启动建档用的个人画像模板（三态装备清单）
-    ├── open-meteo-api.md         # Open-Meteo 多模型接口实测要点与坑位记录
-    └── gpx-coordinates.md        # GPX 坐标系 DEM 对照判定法与 GCJ-02 纠偏公式
+    ├── risk_matrix.md            # Traffic-light rules, hard alerts, single-model rule, snow pace, scenario factors
+    ├── layering_guide.md         # Layering strategy and gear-check rules
+    ├── profile_template.md       # Personal profile template (three-state gear list)
+    ├── open-meteo-api.md         # Open-Meteo multi-model API notes and pitfalls
+    └── gpx-coordinates.md        # DEM-based GPX datum check and GCJ-02 correction
 ```
 
-用户私有数据（跨 Agent 共享，不随 Skill 更新覆盖）：
+Your private data (shared by every agent, never overwritten by skill updates):
 
 ```text
 ~/.config/hiking-weather-check/
-├── profile.md                    # 顶部 JSON 硬参数 + 下方 Markdown 偏好与三态装备清单
-├── reports/                      # PDF 简报：<日期>_<线路名>_手机版.pdf / _A4.pdf
+├── profile.md                    # Hard parameters in a top JSON block + preferences and gear list in Markdown
+├── reports/                      # PDF briefs: <date>_<route>_手机版.pdf (mobile) / _A4.pdf
 └── cache/
-    ├── forecast/                 # 按「网格 + 日期 + 模型」缓存的预报响应（TTL 2 小时）
-    └── dem/                      # DEM 高程列表（TTL 24 小时）
+    ├── forecast/                 # Forecast responses by grid + date + models (TTL 2 h)
+    └── dem/                      # DEM elevation lists (TTL 24 h)
 ```
 
-`profile.md` 的装备清单每行一项，格式固定：
+The gear list in `profile.md` uses one item per line, in a fixed format:
 
 ```markdown
 - 冰爪：有（12 齿）
@@ -98,44 +104,44 @@ hiking-weather-check/
 - 急救包：未写
 ```
 
-完整模板见 `references/profile_template.md`。
+That reads: crampons — have (12-point); windproof gloves — don't have; first-aid kit — not recorded. The full template is in `references/profile_template.md`.
 
 ---
 
-## 命令行用法（独立运行）
+## Command line (standalone)
 
-无需 API key、无需安装依赖、Python 3.9+。
+No API key, no dependencies, Python 3.9+.
 
-### 1. GPX 轨迹评估（`route` 模式，支持单日与多日营地拆分）
+### 1. GPX route (`route` mode, single-day and multi-day)
 
 ```bash
-# 单日轻装
+# Day hike, light pack
 python3 scripts/analyze_route.py route /path/to/track.gpx \
   --date 2026-12-19 --start-time 07:30 --style day_light --party group
 
-# 多日重装（营地拆分优先级：--camps 里程或 <wpt> 名 > GPX <wpt> 营地标记 > --max-day-hours 自动切分）
+# Multi-day, heavy pack (camp split priority: --camps km or <wpt> name > GPX <wpt> camp markers > --max-day-hours)
 python3 scripts/analyze_route.py route /path/to/multi_day.gpx \
   --date 2026-12-19 --style heavy_camp --party solo --camps 10.5,22.0
 ```
 
-- 默认按 WGS-84 读取，并用 Open-Meteo `/v1/elevation` 做 DEM 海拔对照检测坐标系。检测到疑似 GCJ-02 时**不自动纠偏**，由 Agent 先问轨迹来源、再问是否纠偏，确认后加 `--coord gcj02` 重跑（不修改原文件）。
-- GPX 缺 `<ele>` 时自动用 DEM 补全海拔，并标注 `ele_source: "dem_fallback"`。
-- GPX 自带时间与按个人配速的估算相差超过 30% 时，标注 `gpx_time_suspect`。两步路等平台的计划轨迹常带假时间。
-- 常用参数：`--style day_light|multi_hut|heavy_camp`、`--party solo|group|beginner`、`--pace`（临时覆盖配速系数）、`--no-snow-pace`（关闭积雪减速）、`--use-gpx-time`。
+- Tracks are read as WGS-84 and checked against Open-Meteo's `/v1/elevation` DEM. If the track looks like GCJ-02 (the offset datum used by Chinese map apps), it is **not corrected automatically**: the agent first asks where the track came from, then whether to correct it, and only then reruns with `--coord gcj02`. The original file is never modified.
+- Tracks without `<ele>` get elevations from the DEM and are marked `ele_source: "dem_fallback"`.
+- If the GPX timestamps differ from your personal-pace estimate by more than 30%, the output sets `gpx_time_suspect`. Planned tracks exported from route-sharing apps often carry fake times.
+- Common flags: `--style day_light|multi_hut|heavy_camp`, `--party solo|group|beginner`, `--pace` (override the pace factor), `--no-snow-pace` (disable snow slowdown), `--use-gpx-time`.
 
-`route` 输出里的主要字段：
+Main fields in the `route` output:
 
-| 字段 | 内容 |
+| Field | Contents |
 | :--- | :--- |
-| `safety_override_alerts` | 硬安全红线，非空时报告第一行警示 |
-| `single_model_alerts` | 只有一家模型越过红线阈值、已降为黄灯的项，写明是哪家和其他家读数 |
-| `route_summary` | 距离、爬升、预计耗时、到终点时间、日落余量、`point_of_no_return`（折返点与最晚折返时间）、`snow_pace` |
-| `past_48h_ground` | 行前 48 h 降水、降雪、最低温、路面标签；`is_forecast` 表示这段大部分是预报 |
-| `precip_timeline` | 出行日 06:00 到日落的逐小时逐模型降水，含位置、相态和结论句 |
-| `waypoints` | 各节点到达时间、中位数/最坏值、风险标签；`precip_window_mm` 是到达前后各 1 h 的累计降水 |
-| `gear_checklist` / `gear_status` | 装备清单、对照库存的状态，以及必带缺口导致的裁决上限 |
+| `safety_override_alerts` | Hard safety alerts; when non-empty they go on the report's first line |
+| `single_model_alerts` | Red-line hits from a single model, downgraded to yellow, with the model and the other models' readings |
+| `route_summary` | Distance, gain, estimated hours, ETA, daylight margin, `point_of_no_return` (turnaround point and latest time), `snow_pace` |
+| `past_48h_ground` | Precipitation, snowfall, minimum temperature and surface flags for the 48 h before; `is_forecast` means it's mostly forecast |
+| `precip_timeline` | Hourly per-model precipitation from 06:00 to sunset on the trip day, with position, phase and a summary sentence |
+| `waypoints` | Arrival time, median / worst case and risk flags per node; `precip_window_mm` is the total for arrival ±1 h |
+| `gear_checklist` / `gear_status` | Gear list, status against your inventory, and the verdict cap caused by required gaps |
 
-### 2. 无轨迹单点多日挑窗口（`spot` 模式）
+### 2. Single point, compare days (`spot` mode)
 
 ```bash
 python3 scripts/analyze_route.py spot \
@@ -143,7 +149,7 @@ python3 scripts/analyze_route.py spot \
   --date 2026-12-16 --days 3 --name 黄山
 ```
 
-实测输出节选（2026-12-14 拉取 12-16 ~ 12-18 黄山 1864 m 四模型）。能见度低于 200 m 的读数只来自 GFS，所以没有进红线，而是列在 `single_model_alerts`：
+Excerpt from a real run (fetched 2026-12-14 for Huangshan at 1864 m, 12-16 to 12-18, four models). Visibility below 200 m came from GFS alone, so it appears in `single_model_alerts` instead of the red alerts. Strings are shown as the script prints them, in Chinese:
 
 ```json
 {
@@ -197,60 +203,56 @@ python3 scripts/analyze_route.py spot \
 }
 ```
 
-### 3. 渲染 PDF 简报
+### 3. Render the PDF brief
 
 ```bash
 python3 scripts/analyze_route.py route track.gpx --date 2026-12-19 > /tmp/analysis.json
-python3 scripts/render_report.py /tmp/analysis.json --brief /tmp/brief.json --name 线路名 --preset mobile
-# → ~/.config/hiking-weather-check/reports/2026-12-19_线路名_手机版.pdf
+python3 scripts/render_report.py /tmp/analysis.json --brief /tmp/brief.json --name my-route --preset mobile
+# → ~/.config/hiking-weather-check/reports/2026-12-19_my-route_手机版.pdf
 ```
 
-- `--preset` 可选 `mobile`（默认）、`a4`、`both`；`--out-dir` 改输出目录；`--chrome` 或环境变量 `CHROME_PATH` 指定浏览器路径。
-- brief 是 Agent 写的一份短 JSON（裁决、一句话结论、原因、风险、装备、穿法），字段和字数上限见 `scripts/render_report.py` 文件头。不传 `--brief` 时只渲染数据部分，装备按脚本判定的状态列出。
-- 超长字段会被截断，并在返回 JSON 的 `warnings` 里列出。A4 版超过 2 页时返回 `warning`。
-- 找不到 Chrome/Chromium 或转换失败时退出码为 3，HTML 仍会写出，Agent 改发 Markdown 简报。
+- `--preset` is `mobile` (default), `a4` or `both`; `--out-dir` changes the output folder; `--chrome` or the `CHROME_PATH` environment variable sets the browser path.
+- The brief is a short JSON the agent writes (verdict, one-line conclusion, reasons, risks, gear, layering). Fields and length limits are documented at the top of `scripts/render_report.py`. Without `--brief`, only the data sections are rendered and gear is listed by the script's own status.
+- Fields over the length limit are cut and listed in `warnings` in the returned JSON. The A4 preset returns a `warning` if it runs past 2 pages.
+- Without Chrome/Chromium, or if conversion fails, the exit code is 3. The HTML is still written and the agent sends a Markdown brief instead.
 
-### 4. 冷启动建档与行后自校准（`calibrate` 模式）
+### 4. Profile setup and post-hike calibration (`calibrate` mode)
 
 ```bash
-# 初始化 ~/.config/hiking-weather-check/profile.md（已有时不覆盖）
+# Create ~/.config/hiking-weather-check/profile.md (never overwrites an existing one)
 python3 scripts/analyze_route.py calibrate --init
 
-# 根据实测轨迹计算并平滑更新 pace_factor（只改顶部 JSON，保留下方装备清单）
+# Recalculate pace_factor from a recorded track (only the top JSON block changes; your gear list is kept)
 python3 scripts/analyze_route.py calibrate --gpx /path/to/actual.gpx --apply
 ```
 
 ---
 
-## 跨 Agent 兼容与部署路径
+## Supported agents and install paths
 
-本 Skill 仅使用开放标准（`agentskills.io`）核心字段（`name`、`description`），目录完全自包含，可直接拷贝或安装到主流 Agent：
+The skill follows the Agent Skills open standard (`agentskills.io`), uses only the `name` and `description` core fields, and is self-contained. Any agent that supports the standard can use it. Common install paths:
 
-| 主流 Agent | 项目级路径 | 全局个人路径 |
+| Agent | Project path | Global path |
 | :--- | :--- | :--- |
 | **OpenAI Codex** | `.agents/skills/` | `~/.agents/skills/` |
-| **OpenCode** | `.agents/skills/` 或 `.claude/skills/` | `~/.agents/skills/` 或 `~/.claude/skills/` |
-| **Cursor** | `.agents/skills/`、`.cursor/skills/` | `~/.agents/skills/`、`~/.cursor/skills/` |
-| **Gemini CLI** | `.agents/skills/` 或 `.gemini/skills/` | `~/.agents/skills/` 或 `~/.gemini/skills/` |
-| **GitHub Copilot** | `.agents/skills/`、`.github/skills/` | `~/.copilot/skills/` |
+| **OpenCode** | `.agents/skills/` or `.claude/skills/` | `~/.agents/skills/` or `~/.claude/skills/` |
+| **Cursor** | `.agents/skills/`, `.cursor/skills/` | `~/.agents/skills/`, `~/.cursor/skills/` |
+| **Gemini CLI** | `.agents/skills/` or `.gemini/skills/` | `~/.agents/skills/` or `~/.gemini/skills/` |
+| **GitHub Copilot** | `.agents/skills/`, `.github/skills/` | `~/.copilot/skills/` |
 | **Claude Code** | `.claude/skills/` | `~/.claude/skills/` |
 | **Hermes** | — | `~/.hermes/skills/` |
 
 ---
 
-## 已知局限与免责声明
+## Limitations and disclaimer
 
-- 气象模型网格分辨率有限（ECMWF 约 9 km、GFS 约 13 km），沟谷涡流、背风涡等微地形效应无法从网格预报获取；`spot` 模式请尽量提供实测山顶海拔。
-- 积雪配速系数（5–10 cm ×1.1、10–20 cm ×1.25、≥20 cm ×1.4）是暂定值，还没有用雪天实测轨迹校准。Agent 首次触发时会问你是否认可。
-- 「GFS 在降水天常报偏低能见度」目前只是几次实测的观察，没有用实况数据核对过。单模型降级规则是按「样本只有两家」设计的，不依赖这个判断。
-- PDF 渲染依赖本机 Chrome/Chromium；没有时只能拿到 Markdown 简报。
-- 数据来源：[Open-Meteo](https://open-meteo.com/)（CC-BY 4.0，免 key，非商业用途请遵守其日额度条款）。
-- 本工具仅作决策辅助，**不替代当地气象台官方预警（台风/暴雨/雷电/大风预警压过本地计算）、专业向导与实地观察**。
+- Model grids are coarse (ECMWF about 9 km, GFS about 13 km), so valley eddies, lee vortices and other terrain effects aren't captured. In `spot` mode, give the measured summit elevation whenever you can.
+- The snow pace tiers (5–10 cm ×1.1, 10–20 cm ×1.25, ≥20 cm ×1.4) are provisional and haven't been calibrated against recorded snow hikes yet. The agent asks whether you accept them the first time they apply.
+- "GFS often reports low visibility on wet days" is an observation from a few runs, not checked against observations. The single-model rule is based on the fact that only two models report those fields, not on this observation.
+- PDF output needs a local Chrome/Chromium; without one you get a Markdown brief.
+- Data: [Open-Meteo](https://open-meteo.com/) (CC-BY 4.0, no key; follow their daily limits for non-commercial use).
+- This is decision support only. **It does not replace official weather warnings (typhoon, rainstorm, lightning and wind warnings take priority over this tool), a professional guide, or what you see on the ground.**
 
 ## License
 
 MIT © 2026 Eric Wang
-
----
-
-<sub>English: A cross-agent hiking weather risk & gear skill (`agentskills.io` compatible, Python 3.9+ stdlib, no API key). Parses GPX routes (elevation smoothing, DEM coordinate check, topology detection, multi-day camp splitting, Naismith ETA with snow-cover slowdown) or single peaks, fetches 4 Open-Meteo models + pressure-level upper winds + 48 h ground state, and outputs an hourly per-model precipitation timeline, hard safety alerts (single-model hits in low-sample fields are downgraded to warnings), turnaround time and a gear checklist reconciled against a three-state inventory in your local `profile.md`. Renders the brief as a mobile or A4 PDF via local headless Chrome, with a Markdown fallback. Data: Open-Meteo (CC-BY 4.0).</sub>

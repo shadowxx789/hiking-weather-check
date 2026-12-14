@@ -4,7 +4,7 @@
 
 ## 安装
 
-1. **放到哪里**：放在你自己的全局 Skill 目录下，目录名用 `hiking-weather-check`。不确定目录时，查 `README.md` 里的「跨 Agent 兼容与部署路径」表。直接 `git clone`，不要用软链接指向别处的工作副本。
+1. **放到哪里**：放在你自己的全局 Skill 目录下，目录名用 `hiking-weather-check`。不确定目录时，查 `README.md` 里的「Supported agents and install paths」表（中文版 `README.zh-CN.md` 的「支持的 Agent 与安装路径」）。直接 `git clone`，不要用软链接指向别处的工作副本。
    ```bash
    git clone https://github.com/shadowxx789/hiking-weather-check.git <SKILL_DIR>/hiking-weather-check
    ```
