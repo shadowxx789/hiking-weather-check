@@ -89,6 +89,12 @@ _DIRECTION_WPT_RE = re.compile(
     r"^(左转|右转|直行|岔路|三岔|四岔|路口|上坡|下坡|起点|终点|打卡|标记|\d+)$"
 )
 
+# Camp / hut waypoint detection pattern (case-insensitive)
+_CAMP_WPT_RE = re.compile(
+    r"(营地|扎营|宿营|露营|大本营|客栈|山庄|木屋|保护站|驿站|农家乐|\bcamp\b|\bhut\b|\bshelter\b|\bbivouac\b|\bc[1-9]\b)",
+    re.IGNORECASE,
+)
+
 
 # --------------------------------------------------------------------------- #
 # Coordinate & Geometry Utilities
@@ -302,6 +308,51 @@ def load_profile(path: Optional[str]) -> Tuple[Dict[str, float], bool]:
 # --------------------------------------------------------------------------- #
 # GPX Parsing, Coordinate Check, Smoothing, Topology & Waypoint Selection
 # --------------------------------------------------------------------------- #
+def save_profile_params(path: str, updates: Dict[str, float]) -> Dict[str, float]:
+    """Safely update only the top JSON block in profile.md, preserving Markdown below."""
+    if not os.path.isfile(path):
+        raise RuntimeError("Profile file does not exist: %s (run with --init first)." % path)
+    with open(path, "r", encoding="utf-8") as f:
+        text = f.read()
+    m = re.search(r"(```json\s*)(\{.*?\})(\s*```)", text, flags=re.DOTALL)
+    if not m:
+        raise RuntimeError("No top ```json ... ``` block found in %s." % path)
+    parsed = json.loads(m.group(2))
+    if not isinstance(parsed, dict):
+        raise RuntimeError("Top JSON block in %s is not an object." % path)
+    for k, v in updates.items():
+        if k in DEFAULT_PROFILE and v is not None:
+            parsed[k] = round(float(v), 3) if k == "pace_factor" else (
+                int(round(v)) if k == "sunset_buffer_min" else round(float(v), 1)
+            )
+    new_json = json.dumps(parsed, ensure_ascii=False, indent=2)
+    new_text = text[: m.start(2)] + new_json + text[m.end(2) :]
+    tmp = path + ".tmp.%d" % os.getpid()
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(new_text)
+    os.replace(tmp, path)
+    return parsed
+
+
+def init_profile_file(path: str) -> str:
+    """Create profile.md from references/profile_template.md without overwriting existing file."""
+    if os.path.isfile(path):
+        raise RuntimeError("Profile already exists at %s; refusing to overwrite." % path)
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    tpl_path = os.path.normpath(os.path.join(script_dir, "..", "references", "profile_template.md"))
+    if os.path.isfile(tpl_path):
+        with open(tpl_path, "r", encoding="utf-8") as f:
+            content = f.read()
+    else:
+        content = "# 个人徒步画像\n\n```json\n%s\n```\n" % json.dumps(DEFAULT_PROFILE, indent=2)
+    parent = os.path.dirname(os.path.abspath(path))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(content)
+    return path
+
+
 def _strip_ns(tag: str) -> str:
     return tag.split("}", 1)[-1] if "}" in tag else tag
 
@@ -486,8 +537,14 @@ def fill_missing_elevations(
                         pts[i]["ele"] = pts[after[0]]["ele"]
             return False
 
-    # All points missing <ele>: fetch up to 90 points from DEM and interpolate
-    sample_n = min(90, len(pts))
+    # All points missing <ele>: fetch from DEM and interpolate
+    # Use up to 180 points (2 batches) on routes > 25 km to preserve ridge/valley detail
+    est_dist = sum(
+        haversine_m(pts[i]["lat"], pts[i]["lon"], pts[i + 1]["lat"], pts[i + 1]["lon"])
+        for i in range(len(pts) - 1)
+    )
+    max_pts = 180 if est_dist > 25000.0 else 90
+    sample_n = min(max_pts, len(pts))
     step = (len(pts) - 1) / float(max(1, sample_n - 1))
     idxs = sorted(set(int(round(i * step)) for i in range(sample_n)))
     coords = [(pts[i]["lat"], pts[i]["lon"]) for i in idxs]
@@ -1396,6 +1453,8 @@ def evaluate_camp_night(
     models: List[str],
     ele_m: float,
     date_str: str,
+    label: Optional[str] = None,
+    km: Optional[float] = None,
 ) -> Tuple[Dict[str, Any], List[str]]:
     """Evaluate overnight camp window (20:00 on date_str to 07:00 next day)."""
     hourly = payload.get("hourly", {})
@@ -1409,24 +1468,42 @@ def evaluate_camp_night(
         if start_dt <= dt <= end_dt:
             idxs.append(i)
 
+    base_obj: Dict[str, Any] = {}
+    if label:
+        base_obj["label"] = label
+    if km is not None:
+        base_obj["km"] = round(km, 2)
+    base_obj["date"] = date_str
+    base_obj["ele_m"] = round(ele_m)
+
     if not idxs:
-        return {
-            "ele_m": round(ele_m),
+        base_obj.update({
             "min_temp_c": None,
+            "min_apparent_c": None,
             "worst_gust_ms": None,
             "total_snowfall_cm": None,
-        }, []
+            "precip_mm": None,
+            "flags": [],
+        })
+        return base_obj, []
 
     temps = []
+    apps = []
     gusts = []
     snow_totals = []
+    precip_totals = []
     for m in models:
         s_sum = 0.0
         s_any = False
+        p_sum = 0.0
+        p_any = False
         for i in idxs:
             tv = _series_val(hourly, "temperature_2m", m, i)
             if tv is not None:
                 temps.append(tv)
+            av = _series_val(hourly, "apparent_temperature", m, i)
+            if av is not None:
+                apps.append(av)
             gv = _series_val(hourly, "wind_gusts_10m", m, i)
             if gv is not None:
                 gusts.append(gv)
@@ -1434,27 +1511,263 @@ def evaluate_camp_night(
             if sv is not None:
                 s_sum += sv
                 s_any = True
+            pv = _series_val(hourly, "precipitation", m, i)
+            if pv is not None:
+                p_sum += pv
+                p_any = True
         if s_any:
             snow_totals.append(s_sum)
+        if p_any:
+            precip_totals.append(p_sum)
 
     min_t = round(min(temps), 1) if temps else None
+    min_a = round(min(apps), 1) if apps else None
     max_g = round(max(gusts), 1) if gusts else None
     max_snow = round(max(snow_totals), 1) if snow_totals else 0.0
+    max_precip = round(max(precip_totals), 1) if precip_totals else 0.0
 
+    prefix = ("%s(%s): " % (label, date_str)) if label else ("%s 营地: " % date_str)
+    flags: List[str] = []
     alerts: List[str] = []
     if min_t is not None and min_t <= -15.0:
-        alerts.append("营地夜间极端低温 %.1f°C —— 重装露营防失温红线。" % min_t)
-    if max_g is not None and max_g >= 15.0:
-        alerts.append("营地夜间极端阵风 %.1f m/s —— 帐篷抗风红线。" % max_g)
-    if max_snow >= 10.0:
-        alerts.append("营地夜间大雪 %.1f cm —— 帐篷积雪压塌与次日路迹掩埋风险。" % max_snow)
+        flags.append("CAMP_EXTREME_COLD")
+        alerts.append("%s营地夜间极端低温 %.1f°C —— 重装露营防失温红线。" % (prefix, min_t))
+    elif min_t is not None and min_t <= 0.0:
+        flags.append("CAMP_FREEZING")
 
-    return {
-        "ele_m": round(ele_m),
+    if max_g is not None and max_g >= 15.0:
+        flags.append("CAMP_EXTREME_WIND")
+        alerts.append("%s营地夜间极端阵风 %.1f m/s —— 帐篷抗风红线。" % (prefix, max_g))
+    elif max_g is not None and max_g >= 10.8:
+        flags.append("CAMP_HIGH_WIND")
+
+    if max_snow >= 10.0:
+        flags.append("CAMP_HEAVY_SNOW")
+        alerts.append("%s营地夜间大雪 %.1f cm —— 帐篷积雪压塌与次日路迹掩埋风险。" % (prefix, max_snow))
+    elif max_snow >= 1.0:
+        flags.append("CAMP_SNOW")
+
+    if max_precip >= 10.0:
+        flags.append("CAMP_WET_NIGHT")
+
+    base_obj.update({
         "min_temp_c": min_t,
+        "min_apparent_c": min_a,
         "worst_gust_ms": max_g,
         "total_snowfall_cm": max_snow,
-    }, alerts
+        "precip_mm": max_precip,
+        "flags": flags,
+    })
+    return base_obj, alerts
+
+
+# --------------------------------------------------------------------------- #
+# Phase 2: Multi-Day Camp Splitting
+# --------------------------------------------------------------------------- #
+def _project_point_to_track(
+    lat: float,
+    lon: float,
+    pts: List[Dict[str, Any]],
+) -> Tuple[int, float]:
+    """Return (nearest_track_index, distance_m)."""
+    best_i = 0
+    best_d = 1e12
+    for i, p in enumerate(pts):
+        d = haversine_m(lat, lon, p["lat"], p["lon"])
+        if d < best_d:
+            best_d = d
+            best_i = i
+    return best_i, best_d
+
+
+def resolve_camp_splits(
+    pts: List[Dict[str, Any]],
+    cum_m: List[float],
+    sm_eles: List[float],
+    cum_hours: List[float],
+    wpts: List[Dict[str, Any]],
+    camps_arg: Optional[str],
+    days_arg: Optional[int],
+    max_day_hours: float,
+    style: str,
+) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+    """
+    Resolve multi-day camp split points with strict priority:
+      1. --camps manual specification (km values or <wpt> name substrings)
+      2. GPX <wpt> camp/hut markers (when style is multi_hut/heavy_camp or days > 1)
+      3. Auto-split by max daily hours (or requested --days)
+    Returns (camps_list_sorted_by_idx, split_source).
+    """
+    total_m = cum_m[-1]
+    total_h = cum_hours[-1]
+    margin_m = min(500.0, total_m * 0.08)
+
+    # Priority 1: --camps manual
+    if camps_arg:
+        raw_tokens = [t.strip() for t in camps_arg.split(",") if t.strip()]
+        camps: List[Dict[str, Any]] = []
+        for k, tok in enumerate(raw_tokens, 1):
+            idx = None
+            label = "C%d 营地" % k
+            try:
+                km_val = float(tok)
+                target_m = km_val * 1000.0
+                if target_m <= margin_m or target_m >= total_m - margin_m:
+                    raise RuntimeError(
+                        "--camps value %.2f km is outside route interior (route length %.2f km)."
+                        % (km_val, total_m / 1000.0)
+                    )
+                idx = min(range(len(pts)), key=lambda i: abs(cum_m[i] - target_m))
+                matched_nm = _match_wpt_name(pts[idx]["lat"], pts[idx]["lon"], wpts, max_dist_m=400.0)
+                if matched_nm:
+                    label = matched_nm
+            except ValueError:
+                # Try matching <wpt> by name substring
+                matches = [w for w in wpts if tok.lower() in (w.get("name") or "").lower()]
+                if not matches:
+                    raise RuntimeError(
+                        "--camps token '%s' is neither a numeric km nor a matching GPX <wpt> name." % tok
+                    )
+                w = matches[0]
+                idx, dist_m = _project_point_to_track(w["lat"], w["lon"], pts)
+                if dist_m > 1500.0:
+                    raise RuntimeError(
+                        "Waypoint '%s' is %.0f m away from the track (> 1500 m)." % (w["name"], dist_m)
+                    )
+                label = w["name"]
+            if idx is not None and margin_m < cum_m[idx] < total_m - margin_m:
+                camps.append({
+                    "idx": idx,
+                    "label": label,
+                    "km": round(cum_m[idx] / 1000.0, 2),
+                    "ele_m": round(sm_eles[idx]),
+                })
+        camps.sort(key=lambda c: c["idx"])
+        # Deduplicate camps closer than 500 m
+        dedup: List[Dict[str, Any]] = []
+        for c in camps:
+            if not dedup or cum_m[c["idx"]] - cum_m[dedup[-1]["idx"]] >= 500.0:
+                dedup.append(c)
+        return dedup, "manual"
+
+    wants_multi = (style in ("multi_hut", "heavy_camp")) or (days_arg is not None and days_arg > 1)
+    if not wants_multi:
+        return [], None
+
+    # Priority 2: GPX <wpt> camp/hut markers
+    wpt_camps: List[Dict[str, Any]] = []
+    for w in wpts:
+        nm = (w.get("name") or "").strip()
+        if not nm or not _CAMP_WPT_RE.search(nm):
+            continue
+        idx, dist_m = _project_point_to_track(w["lat"], w["lon"], pts)
+        if dist_m <= 500.0 and margin_m < cum_m[idx] < total_m - margin_m:
+            wpt_camps.append({
+                "idx": idx,
+                "label": nm,
+                "km": round(cum_m[idx] / 1000.0, 2),
+                "ele_m": round(sm_eles[idx]),
+            })
+    wpt_camps.sort(key=lambda c: c["idx"])
+    dedup_wpt: List[Dict[str, Any]] = []
+    for c in wpt_camps:
+        if not dedup_wpt or cum_m[c["idx"]] - cum_m[dedup_wpt[-1]["idx"]] >= 1500.0:
+            dedup_wpt.append(c)
+
+    if dedup_wpt:
+        if days_arg is not None and days_arg > 1 and len(dedup_wpt) != days_arg - 1:
+            # Respect explicit --days if user requested a specific day count not matching wpt count
+            pass
+        else:
+            return dedup_wpt, "gpx_wpt"
+
+    # Priority 3: Auto-split by max daily hours (or explicit --days)
+    if days_arg is not None and days_arg > 1:
+        num_days = days_arg
+    elif total_h > max_day_hours:
+        num_days = int(math.ceil(total_h / max(1.0, max_day_hours)))
+    else:
+        return [], None
+
+    auto_camps: List[Dict[str, Any]] = []
+    for k in range(1, num_days):
+        target_h = total_h * (k / float(num_days))
+        base_idx = min(range(len(pts)), key=lambda i: abs(cum_hours[i] - target_h))
+        # Slightly prefer a lower/flatter shelter spot within +/- 500 m
+        lo_m = max(margin_m, cum_m[base_idx] - 500.0)
+        hi_m = min(total_m - margin_m, cum_m[base_idx] + 500.0)
+        window_idxs = [i for i in range(len(pts)) if lo_m <= cum_m[i] <= hi_m]
+        pick_idx = min(window_idxs, key=lambda i: sm_eles[i]) if window_idxs else base_idx
+        matched_nm = _match_wpt_name(pts[pick_idx]["lat"], pts[pick_idx]["lon"], wpts, max_dist_m=300.0)
+        label = ("%s（自动营地 C%d）" % (matched_nm, k)) if matched_nm else ("自动营地 C%d" % k)
+        auto_camps.append({
+            "idx": pick_idx,
+            "label": label,
+            "km": round(cum_m[pick_idx] / 1000.0, 2),
+            "ele_m": round(sm_eles[pick_idx]),
+        })
+    return auto_camps, "auto_hours"
+
+
+def select_day_waypoints(
+    pts: List[Dict[str, Any]],
+    cum_m: List[float],
+    sm_eles: List[float],
+    wpts: List[Dict[str, Any]],
+    seg_start: int,
+    seg_end: int,
+    start_label: str,
+    end_label: str,
+) -> List[Dict[str, Any]]:
+    """Select 3-5 representative waypoints for a single day segment [seg_start, seg_end]."""
+    seg_len = max(1.0, cum_m[seg_end] - cum_m[seg_start])
+    min_gap = max(500.0, seg_len * 0.18)
+
+    max_idx = max(range(seg_start, seg_end + 1), key=lambda i: sm_eles[i])
+    min_idx = min(range(seg_start, seg_end + 1), key=lambda i: sm_eles[i])
+
+    chosen: List[Tuple[int, str]] = [
+        (seg_start, start_label),
+        (seg_end, end_label),
+    ]
+    if abs(cum_m[max_idx] - cum_m[seg_start]) >= min_gap and abs(cum_m[seg_end] - cum_m[max_idx]) >= min_gap:
+        w_nm = _match_wpt_name(pts[max_idx]["lat"], pts[max_idx]["lon"], wpts)
+        chosen.append((max_idx, "%s（当日最高点）" % w_nm if w_nm else "当日最高点"))
+
+    if len(chosen) < 4 and abs(cum_m[min_idx] - cum_m[seg_start]) >= min_gap and abs(cum_m[seg_end] - cum_m[min_idx]) >= min_gap:
+        if all(abs(cum_m[min_idx] - cum_m[c_idx]) >= min_gap for c_idx, _ in chosen):
+            w_nm = _match_wpt_name(pts[min_idx]["lat"], pts[min_idx]["lon"], wpts)
+            chosen.append((min_idx, w_nm or "当日低谷"))
+
+    # Fill midpoint if fewer than 3 waypoints
+    chosen.sort(key=lambda x: x[0])
+    while len(chosen) < 3 and seg_len > 300.0:
+        best_gap = -1.0
+        best_mid = 0.0
+        for k in range(len(chosen) - 1):
+            d1, d2 = cum_m[chosen[k][0]], cum_m[chosen[k + 1][0]]
+            if d2 - d1 > best_gap:
+                best_gap = d2 - d1
+                best_mid = (d1 + d2) / 2.0
+        mid_idx = min(range(seg_start, seg_end + 1), key=lambda i: abs(cum_m[i] - best_mid))
+        if any(c_idx == mid_idx for c_idx, _ in chosen):
+            break
+        w_nm = _match_wpt_name(pts[mid_idx]["lat"], pts[mid_idx]["lon"], wpts)
+        chosen.append((mid_idx, w_nm or "当日途经点"))
+        chosen.sort(key=lambda x: x[0])
+
+    out: List[Dict[str, Any]] = []
+    for idx, label in chosen:
+        p = pts[idx]
+        out.append({
+            "idx": idx,
+            "label": label,
+            "lat": p["lat"],
+            "lon": p["lon"],
+            "ele_m": round(sm_eles[idx]),
+            "km": round(cum_m[idx] / 1000.0, 2),
+        })
+    return out
 
 
 # --------------------------------------------------------------------------- #
@@ -1501,11 +1814,27 @@ def _parse_hhmm(s: str) -> Tuple[int, int]:
 # --------------------------------------------------------------------------- #
 # Subcommand: route
 # --------------------------------------------------------------------------- #
+def _pick_worst_camp_night(nights: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Return the most severe camp night summary for top-level compatibility."""
+    def severity(cn: Dict[str, Any]) -> Tuple[int, float, float, float]:
+        t = cn.get("min_temp_c")
+        g = cn.get("worst_gust_ms")
+        s = cn.get("total_snowfall_cm")
+        return (
+            len(cn.get("flags") or []),
+            -(t if t is not None else 99.0),
+            g if g is not None else 0.0,
+            s if s is not None else 0.0,
+        )
+    return max(nights, key=severity)
+
+
 def run_route(args: argparse.Namespace) -> Dict[str, Any]:
     date_str = args.date or (datetime.date.today() + datetime.timedelta(days=1)).isoformat()
-    extra_days = 2 if args.style == "heavy_camp" else 1
-    target_date, forecast_days = validate_forecast_dates(date_str, num_days=extra_days)
     start_h, start_m = _parse_hhmm(args.start_time)
+
+    # Early date sanity check before any network call
+    validate_forecast_dates(date_str, num_days=1)
 
     profile, profile_loaded = load_profile(args.profile)
     models_req = [m.strip() for m in args.models.split(",") if m.strip()]
@@ -1550,10 +1879,9 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
     gpx_recorded_h: Optional[float] = None
     if len(gpx_times) >= 2:
         dur_h = (gpx_times[-1] - gpx_times[0]).total_seconds() / 3600.0
-        if 0.15 <= dur_h <= 72.0:
+        if 0.15 <= dur_h <= 168.0:
             gpx_recorded_h = round(dur_h, 2)
             if args.use_gpx_time and pts[0]["time"] is not None and pts[-1]["time"] is not None:
-                # Scale ETA timeline proportionally to recorded GPX timestamps
                 scale = (dur_h * pace_factor * style_mult * party_mult) / max(0.01, dur_h)
                 t0 = pts[0]["time"]
                 cum_hours = [
@@ -1562,11 +1890,218 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
                     for i, p in enumerate(pts)
                 ]
 
-    # 6. Select 5-8 key waypoints
+    # 6. Resolve multi-day camp splits (priority: --camps > GPX <wpt> > auto daily hours)
+    camps, camp_split_source = resolve_camp_splits(
+        pts=pts,
+        cum_m=cum_m,
+        sm_eles=sm_eles,
+        cum_hours=cum_hours,
+        wpts=wpts,
+        camps_arg=args.camps,
+        days_arg=args.days,
+        max_day_hours=args.max_day_hours,
+        style=args.style,
+    )
+    num_days = len(camps) + 1
+    needed_days = max(num_days, 2 if args.style == "heavy_camp" else 1)
+    target_date, forecast_days = validate_forecast_dates(date_str, num_days=needed_days)
+
+    levels = pressure_levels_for_ele(max_ele)
+    req_sunset_buf = int(round(profile["sunset_buffer_min"])) + (30 if args.party == "solo" else 0)
+
+    # ------------------------------------------------------------------ #
+    # Branch A: Multi-day route (len(camps) >= 1)
+    # ------------------------------------------------------------------ #
+    if num_days >= 2:
+        bounds = [0] + [c["idx"] for c in camps] + [len(pts) - 1]
+        day_wp_lists: List[List[Dict[str, Any]]] = []
+        flat_fetch_pts: List[Tuple[float, float, float]] = []
+        slices: List[Tuple[int, int]] = []
+
+        for d_i in range(num_days):
+            s_idx, e_idx = bounds[d_i], bounds[d_i + 1]
+            s_lbl = "起点" if d_i == 0 else camps[d_i - 1]["label"]
+            e_lbl = "终点" if d_i == num_days - 1 else camps[d_i]["label"]
+            d_wps = select_day_waypoints(pts, cum_m, sm_eles, wpts, s_idx, e_idx, s_lbl, e_lbl)
+            p_start = len(flat_fetch_pts)
+            for w in d_wps:
+                flat_fetch_pts.append((w["lat"], w["lon"], float(w["ele_m"])))
+            slices.append((p_start, len(flat_fetch_pts)))
+            day_wp_lists.append(d_wps)
+
+        # Single batch HTTP GET for all days & waypoints
+        all_payloads = fetch_forecasts_batch(
+            flat_fetch_pts,
+            forecast_days=forecast_days,
+            models=models_req,
+            levels=levels,
+            tz=args.tz,
+            cache_dir=cache_dir,
+            use_cache=use_cache,
+        )
+        actual_models = present_models(all_payloads[0], models_req)
+
+        # Past 48h ground condition from overall highest waypoint
+        all_wps_flat = [w for lst in day_wp_lists for w in lst]
+        hi_flat_i = max(range(len(all_wps_flat)), key=lambda i: all_wps_flat[i]["ele_m"])
+        past_48h = compute_past_48h(all_payloads[hi_flat_i], actual_models, date_str, profile, args.party)
+
+        all_overrides: List[str] = []
+        days_out: List[Dict[str, Any]] = []
+        camp_nights_all: List[Dict[str, Any]] = []
+        half_dist_km = (cum_m[-1] / 1000.0) / 2.0
+
+        for d_i in range(num_days):
+            d_date = target_date + datetime.timedelta(days=d_i)
+            d_date_str = d_date.isoformat()
+            s_idx, e_idx = bounds[d_i], bounds[d_i + 1]
+            d_wps = day_wp_lists[d_i]
+            p_lo, p_hi = slices[d_i]
+            d_payloads = all_payloads[p_lo:p_hi]
+
+            d_start_dt = datetime.datetime(d_date.year, d_date.month, d_date.day, start_h, start_m)
+            base_h0 = cum_hours[s_idx]
+            d_dur_h = cum_hours[e_idx] - base_h0
+            d_finish_dt = d_start_dt + datetime.timedelta(hours=d_dur_h)
+
+            d_daily_end = extract_daily_for_date(d_payloads[-1], actual_models, d_date_str)
+            d_sunset = d_daily_end.get("sunset")
+            d_buf_min: Optional[int] = None
+            if d_sunset:
+                d_buf_min = int(round((datetime.datetime.fromisoformat(d_sunset) - d_finish_dt).total_seconds() / 60.0))
+
+            d_gain = sum(max(0.0, sm_eles[k + 1] - sm_eles[k]) for k in range(s_idx, e_idx))
+            d_max_ele = max(sm_eles[s_idx : e_idx + 1])
+            d_dist_km = round((cum_m[e_idx] - cum_m[s_idx]) / 1000.0, 2)
+
+            d_wps_out: List[Dict[str, Any]] = []
+            for wp, payload in zip(d_wps, d_payloads):
+                arr_dt = d_start_dt + datetime.timedelta(hours=(cum_hours[wp["idx"]] - base_h0))
+                w_start = (arr_dt - datetime.timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
+                w_end = (arr_dt + datetime.timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
+                if wp["idx"] == s_idx:
+                    w_start = d_start_dt.replace(minute=0, second=0, microsecond=0)
+                    w_end = w_start + datetime.timedelta(hours=2)
+
+                ev = evaluate_window(
+                    payload=payload,
+                    models=actual_models,
+                    levels=levels,
+                    ele_m=float(wp["ele_m"]),
+                    start_dt=w_start,
+                    end_dt=w_end,
+                    profile=profile,
+                    style=args.style,
+                    party=args.party,
+                    high_altitude=high_altitude,
+                    topology=topology,
+                    post_midpoint=(wp["km"] > half_dist_km),
+                    label="D%d %s" % (d_i + 1, wp["label"]),
+                )
+                all_overrides.extend(ev["override_alerts"])
+                wp_entry: Dict[str, Any] = {
+                    "label": wp["label"],
+                    "km": wp["km"],
+                    "ele_m": wp["ele_m"],
+                    "eta_window": "%s-%s" % (w_start.strftime("%H:%M"), w_end.strftime("%H:%M")),
+                    "median": ev["median"],
+                    "worst_case": ev["worst_case"],
+                    "model_agreement": ev["model_agreement"],
+                    "flags": ev["flags"],
+                }
+                if ev.get("low_sample_fields"):
+                    wp_entry["low_sample_fields"] = ev["low_sample_fields"]
+                if ev.get("freezing_level_est_m") is not None:
+                    wp_entry["freezing_level_est_m"] = ev["freezing_level_est_m"]
+                if ev["scenery_info"]:
+                    wp_entry["scenery_info"] = ev["scenery_info"]
+                d_wps_out.append(wp_entry)
+
+            # Evaluate overnight camp at the end of Day 1 .. Day K
+            d_camp_night: Optional[Dict[str, Any]] = None
+            if d_i < num_days - 1:
+                camp_info = camps[d_i]
+                d_camp_night, camp_alerts = evaluate_camp_night(
+                    payload=d_payloads[-1],
+                    models=actual_models,
+                    ele_m=float(camp_info["ele_m"]),
+                    date_str=d_date_str,
+                    label=camp_info["label"],
+                    km=camp_info["km"],
+                )
+                all_overrides.extend(camp_alerts)
+                camp_nights_all.append(d_camp_night)
+
+            day_record: Dict[str, Any] = {
+                "day": d_i + 1,
+                "date": d_date_str,
+                "summary": {
+                    "distance_km": d_dist_km,
+                    "elevation_gain_m": round(d_gain),
+                    "max_ele_m": round(d_max_ele),
+                    "naismith_est_hours": round(d_dur_h, 2),
+                    "eta_finish": d_finish_dt.strftime("%Y-%m-%dT%H:%M"),
+                    "sunset": d_sunset,
+                    "daylight_buffer_min": d_buf_min,
+                    "required_buffer_min": req_sunset_buf,
+                },
+                "waypoints": d_wps_out,
+            }
+            if d_camp_night is not None:
+                day_record["camp_night"] = d_camp_night
+            days_out.append(day_record)
+
+        meta_obj: Dict[str, Any] = {
+            "mode": "route",
+            "multi_day": True,
+            "num_days": num_days,
+            "camp_split_source": camp_split_source,
+            "topology": topology,
+            "style": args.style,
+            "party": args.party,
+            "high_altitude": high_altitude,
+            "date": date_str,
+            "date_range": [date_str, (target_date + datetime.timedelta(days=num_days - 1)).isoformat()],
+            "models": actual_models,
+            "pressure_levels": levels,
+            "profile_loaded": profile_loaded,
+            "coord_check": coord_check,
+        }
+        if topology_uncertain:
+            meta_obj["topology_uncertain"] = True
+        if dem_ele_filled:
+            meta_obj["ele_source"] = "dem_fallback"
+
+        route_summary: Dict[str, Any] = {
+            "distance_km": round(cum_m[-1] / 1000.0, 2),
+            "elevation_gain_m": round(ele_gain),
+            "max_ele_m": round(max_ele),
+            "naismith_est_hours": round(cum_hours[-1], 2),
+            "camps": [{"label": c["label"], "km": c["km"], "ele_m": c["ele_m"]} for c in camps],
+            "eta_finish": days_out[-1]["summary"]["eta_finish"],
+            "sunset": days_out[-1]["summary"]["sunset"],
+            "daylight_buffer_min": days_out[-1]["summary"]["daylight_buffer_min"],
+            "required_buffer_min": req_sunset_buf,
+        }
+        if gpx_recorded_h is not None:
+            route_summary["gpx_recorded_hours"] = gpx_recorded_h
+
+        out_multi: Dict[str, Any] = {
+            "meta": meta_obj,
+            "safety_override_alerts": all_overrides,
+            "route_summary": route_summary,
+            "past_48h_ground": past_48h,
+            "days": days_out,
+        }
+        if camp_nights_all:
+            out_multi["camp_night"] = _pick_worst_camp_night(camp_nights_all)
+        return out_multi
+
+    # ------------------------------------------------------------------ #
+    # Branch B: Single-day route (preserves Phase 1 4.1 JSON contract)
+    # ------------------------------------------------------------------ #
     waypoints_raw, pnr_idx = select_key_waypoints(pts, cum_m, sm_eles, wpts, topology)
 
-    # 7. Batch fetch Open-Meteo for all waypoints in a single HTTP GET
-    levels = pressure_levels_for_ele(max_ele)
     fetch_pts = [(w["lat"], w["lon"], float(w["ele_m"])) for w in waypoints_raw]
     payloads = fetch_forecasts_batch(
         fetch_pts,
@@ -1579,7 +2114,7 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
     )
     actual_models = present_models(payloads[0], models_req)
 
-    # 8. Sunset & Daylight buffer
+    # Sunset & Daylight buffer
     start_dt = datetime.datetime(target_date.year, target_date.month, target_date.day, start_h, start_m)
     finish_dt = start_dt + datetime.timedelta(hours=cum_hours[-1])
     daily_end = extract_daily_for_date(payloads[-1], actual_models, date_str)
@@ -1588,8 +2123,6 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
     if sunset_str:
         sunset_dt = datetime.datetime.fromisoformat(sunset_str)
         daylight_buffer_min = int(round((sunset_dt - finish_dt).total_seconds() / 60.0))
-
-    req_sunset_buf = int(round(profile["sunset_buffer_min"])) + (30 if args.party == "solo" else 0)
 
     # Point of No Return
     pnr_km = round(cum_m[pnr_idx] / 1000.0, 1)
@@ -1604,18 +2137,17 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
         latest_turn_dt = sunset_dt - datetime.timedelta(hours=rem_hours, minutes=req_sunset_buf)
         pnr_obj["latest_turnaround"] = latest_turn_dt.strftime("%H:%M")
 
-    # 9. Past 48h ground condition (use highest waypoint payload)
+    # Past 48h ground condition (use highest waypoint payload)
     high_wp_i = max(range(len(waypoints_raw)), key=lambda i: waypoints_raw[i]["ele_m"])
     past_48h = compute_past_48h(payloads[high_wp_i], actual_models, date_str, profile, args.party)
 
-    # 10. Evaluate each waypoint over its ETA window
-    all_overrides: List[str] = []
+    # Evaluate each waypoint over its ETA window
+    all_overrides = []
     waypoints_out: List[Dict[str, Any]] = []
     half_dist_km = (cum_m[-1] / 1000.0) / 2.0
 
     for wp, payload in zip(waypoints_raw, payloads):
         arr_dt = start_dt + datetime.timedelta(hours=cum_hours[wp["idx"]])
-        # Align ETA window to whole hours around arrival (+/- 1 hour)
         w_start = (arr_dt - datetime.timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
         w_end = (arr_dt + datetime.timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
         if wp["idx"] == 0:
@@ -1638,7 +2170,7 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
             label=wp["label"],
         )
         all_overrides.extend(ev["override_alerts"])
-        wp_entry: Dict[str, Any] = {
+        wp_entry = {
             "label": wp["label"],
             "km": wp["km"],
             "ele_m": wp["ele_m"],
@@ -1656,7 +2188,7 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
             wp_entry["scenery_info"] = ev["scenery_info"]
         waypoints_out.append(wp_entry)
 
-    # 11. Camp night (when style == heavy_camp)
+    # Camp night (when style == heavy_camp on a single-day/1-night trip)
     camp_night_obj: Optional[Dict[str, Any]] = None
     if args.style == "heavy_camp":
         camp_wp_i = len(waypoints_raw) // 2
@@ -1665,11 +2197,12 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
             actual_models,
             float(waypoints_raw[camp_wp_i]["ele_m"]),
             date_str,
+            label=waypoints_raw[camp_wp_i]["label"],
+            km=waypoints_raw[camp_wp_i]["km"],
         )
         all_overrides.extend(camp_alerts)
 
-    # Assemble JSON strictly matching design_v1.md 4.1 contract
-    meta_obj: Dict[str, Any] = {
+    meta_obj = {
         "mode": "route",
         "topology": topology,
         "style": args.style,
@@ -1686,7 +2219,7 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
     if dem_ele_filled:
         meta_obj["ele_source"] = "dem_fallback"
 
-    route_summary: Dict[str, Any] = {
+    route_summary = {
         "distance_km": round(cum_m[-1] / 1000.0, 2),
         "elevation_gain_m": round(ele_gain),
         "max_ele_m": round(max_ele),
@@ -1695,12 +2228,12 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
         "daylight_buffer_min": daylight_buffer_min,
         "required_buffer_min": req_sunset_buf,
         "point_of_no_return": pnr_obj,
+        "naismith_est_hours": round(cum_hours[-1], 2),
     }
     if gpx_recorded_h is not None:
         route_summary["gpx_recorded_hours"] = gpx_recorded_h
-        route_summary["naismith_est_hours"] = round(cum_hours[-1], 2)
 
-    out: Dict[str, Any] = {
+    out = {
         "meta": meta_obj,
         "safety_override_alerts": all_overrides,
         "route_summary": route_summary,
@@ -1709,6 +2242,96 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
     }
     if camp_night_obj is not None:
         out["camp_night"] = camp_night_obj
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# Subcommand: calibrate (Cold-start init & post-hike profile self-calibration)
+# --------------------------------------------------------------------------- #
+def run_calibrate(args: argparse.Namespace) -> Dict[str, Any]:
+    if args.init:
+        created = init_profile_file(args.profile)
+        return {
+            "mode": "calibrate",
+            "action": "init_profile",
+            "profile_path": created,
+            "params": dict(DEFAULT_PROFILE),
+        }
+
+    profile, profile_loaded = load_profile(args.profile)
+    updates: Dict[str, float] = {}
+    out: Dict[str, Any] = {
+        "mode": "calibrate",
+        "profile_path": args.profile,
+        "profile_loaded": profile_loaded,
+        "previous_params": dict(profile),
+    }
+
+    if args.gpx:
+        pts, _ = parse_gpx(args.gpx)
+        if args.coord == "gcj02":
+            for p in pts:
+                p["lat"], p["lon"] = gcj2wgs(p["lat"], p["lon"])
+        fill_missing_elevations(pts, cache_dir=args.cache_dir, use_cache=not args.no_cache)
+        cum_m = compute_cumulative_dist(pts)
+        raw_eles = [float(p["ele"]) for p in pts]
+        sm_eles = smooth_elevations_by_distance(raw_eles, cum_m, window_m=70.0)
+        ele_gain = sum(max(0.0, sm_eles[i + 1] - sm_eles[i]) for i in range(len(sm_eles) - 1))
+        max_ele = max(sm_eles)
+        high_alt = max_ele > 3500.0
+
+        style_mult = {"day_light": 1.0, "multi_hut": 1.15, "heavy_camp": 1.25}[args.style]
+        party_mult = {"group": 1.0, "solo": 1.0, "beginner": 1.3}[args.party]
+        alt_mult = (1.15 + 0.1 * max(0.0, (max_ele - 3500.0) / 500.0)) if high_alt else 1.0
+        base_hours = compute_naismith_cum_hours(cum_m, sm_eles, style_mult * party_mult * alt_mult)[-1]
+
+        actual_h = args.actual_hours
+        if actual_h is None:
+            gpx_times = [p["time"] for p in pts if p["time"] is not None]
+            if len(gpx_times) >= 2:
+                actual_h = (gpx_times[-1] - gpx_times[0]).total_seconds() / 3600.0
+        if actual_h is None or actual_h <= 0:
+            raise RuntimeError("Provide --actual-hours or a GPX with valid timestamps for calibration.")
+
+        observed_pace = actual_h / max(0.1, base_hours)
+        alpha = max(0.05, min(1.0, args.alpha))
+        if profile_loaded:
+            blended = (1.0 - alpha) * profile["pace_factor"] + alpha * observed_pace
+        else:
+            blended = observed_pace
+        recommended_pace = max(0.5, min(2.5, round(blended, 3)))
+        updates["pace_factor"] = recommended_pace
+
+        out["gpx_calibration"] = {
+            "distance_km": round(cum_m[-1] / 1000.0, 2),
+            "elevation_gain_m": round(ele_gain),
+            "base_naismith_hours": round(base_hours, 2),
+            "actual_hours": round(actual_h, 2),
+            "observed_pace_factor": round(observed_pace, 3),
+            "alpha": alpha,
+            "recommended_pace_factor": recommended_pace,
+        }
+
+    if args.min_comfort_c is not None:
+        updates["min_comfort_apparent_c"] = args.min_comfort_c
+    if args.max_gust_ms is not None:
+        updates["max_gust_ms"] = args.max_gust_ms
+    if args.sunset_buffer_min is not None:
+        updates["sunset_buffer_min"] = args.sunset_buffer_min
+    if args.mud_precip_mm is not None:
+        updates["mud_precip_48h_mm"] = args.mud_precip_mm
+
+    out["proposed_updates"] = updates
+    if args.apply:
+        if not updates:
+            raise RuntimeError("No parameter updates specified to apply.")
+        if not os.path.isfile(args.profile):
+            init_profile_file(args.profile)
+        new_params = save_profile_params(args.profile, updates)
+        out["applied"] = True
+        out["updated_params"] = new_params
+    else:
+        out["applied"] = False
     return out
 
 
@@ -1919,9 +2542,9 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="command", required=True)
 
     # route
-    pr = sub.add_parser("route", help="GPX 轨迹风险与时空节点评估")
+    pr = sub.add_parser("route", help="GPX 轨迹风险与时空节点评估（支持单日与多日营地拆分）")
     pr.add_argument("gpx", help="GPX 文件路径")
-    pr.add_argument("--start-time", default="07:30", help="计划出发时刻 HH:MM（默认 07:30）")
+    pr.add_argument("--start-time", default="07:30", help="每日计划出发时刻 HH:MM（默认 07:30）")
     pr.add_argument(
         "--coord",
         default="auto",
@@ -1934,6 +2557,23 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="若 GPX 自带时间戳，按原实测耗时比例缩放 ETA",
     )
+    pr.add_argument(
+        "--camps",
+        default=None,
+        help="多日营地切分点（逗号分隔的里程 km 或 GPX <wpt> 营地名，优先级最高）",
+    )
+    pr.add_argument(
+        "--days",
+        type=int,
+        default=None,
+        help="显式指定多日行程天数（无 --camps 且无营地 <wpt> 时按天数均分工时切分）",
+    )
+    pr.add_argument(
+        "--max-day-hours",
+        type=float,
+        default=8.0,
+        help="自动按工时切分多日行程时的单日工时上限（小时，默认 8.0）",
+    )
     _add_common_args(pr)
 
     # spot
@@ -1944,6 +2584,20 @@ def build_parser() -> argparse.ArgumentParser:
     ps.add_argument("--days", type=int, default=3, help="对比天数（默认 3）")
     ps.add_argument("--name", default=None, help="山峰或地点名称")
     _add_common_args(ps)
+
+    # calibrate
+    pc = sub.add_parser("calibrate", help="冷启动初始化个人画像，或按实测轨迹行后自校准硬参数")
+    pc.add_argument("--init", action="store_true", help="从模板初始化 profile.md（已有时不覆盖）")
+    pc.add_argument("--gpx", default=None, help="实测或计划 GPX 文件路径")
+    pc.add_argument("--actual-hours", type=float, default=None, help="本次实测总耗时（小时；省略则从 GPX 时间戳计算）")
+    pc.add_argument("--alpha", type=float, default=0.5, help="指数平滑权重（默认 0.5）")
+    pc.add_argument("--coord", default="wgs84", choices=["wgs84", "gcj02"], help="坐标系（默认 wgs84）")
+    pc.add_argument("--min-comfort-c", type=float, default=None, help="更新最低舒适体感温（°C）")
+    pc.add_argument("--max-gust-ms", type=float, default=None, help="更新个人耐受最大阵风（m/s）")
+    pc.add_argument("--sunset-buffer-min", type=float, default=None, help="更新日落安全缓冲（分钟）")
+    pc.add_argument("--mud-precip-mm", type=float, default=None, help="更新泥泞雨量红线（mm）")
+    pc.add_argument("--apply", action="store_true", help="将计算出的更新安全写回 profile.md 顶部 JSON 块")
+    _add_common_args(pc)
 
     return p
 
@@ -1956,6 +2610,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             result = run_route(args)
         elif args.command == "spot":
             result = run_spot(args)
+        elif args.command == "calibrate":
+            result = run_calibrate(args)
         else:
             raise RuntimeError("Unknown subcommand: %s" % args.command)
     except Exception as exc:

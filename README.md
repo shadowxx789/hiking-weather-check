@@ -43,15 +43,21 @@ git clone https://github.com/shadowxx789/hiking-weather-check.git
 cd hiking-weather-check
 ```
 
-### 1. GPX 轨迹评估（`route` 模式）
+### 1. GPX 轨迹评估（`route` 模式，支持单日与多日营地拆分）
 
 ```bash
+# 单日轻装
 python3 scripts/analyze_route.py route /path/to/track.gpx \
   --date 2026-12-19 --start-time 07:30 --style day_light --party group
+
+# 多日重装（按 --camps 指定里程/营地名；省略则按 GPX <wpt> 营地标记或每日工时自动切分）
+python3 scripts/analyze_route.py route /path/to/multi_day.gpx \
+  --date 2026-12-19 --style heavy_camp --party solo --camps 10.5,22.0
 ```
 
 - 默认按 WGS-84 读取并通过 Open-Meteo `/v1/elevation` 做 DEM 海拔对照检测坐标系；检测到疑似 GCJ-02 时**不自动纠偏**，由 Agent 向用户确认来源后再加 `--coord gcj02` 重跑（不修改原文件）。
-- 支持 `--style day_light|multi_hut|heavy_camp` 与 `--party solo|group|beginner` 动态叠加场景修正。
+- 若 GPX 缺失 `<ele>`，自动调用 Open-Meteo `/v1/elevation` 补全海拔并标注 `ele_source: "dem_fallback"`。
+- 支持 `--style day_light|multi_hut|heavy_camp` 与 `--party solo|group|beginner` 动态叠加场景修正；多日行程按营地拆分并逐夜独立评估 20:00–07:00 营地低温、阵风与降雪。
 
 ### 2. 无轨迹单点多日挑窗口（`spot` 模式）
 
@@ -95,6 +101,16 @@ python3 scripts/analyze_route.py spot \
     }
   ]
 }
+```
+
+### 3. 冷启动建档与行后自校准（`calibrate` 模式）
+
+```bash
+# 初始化 ~/.config/hiking-weather-check/profile.md（已有时不覆盖）
+python3 scripts/analyze_route.py calibrate --init
+
+# 根据实测轨迹自动计算并平滑更新 pace_factor（安全保留下方 Markdown 装备库）
+python3 scripts/analyze_route.py calibrate --gpx /path/to/actual.gpx --apply
 ```
 
 ## 跨 Agent 兼容与部署路径

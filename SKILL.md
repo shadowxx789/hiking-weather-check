@@ -37,13 +37,26 @@ description: 户外徒步气象风控与装备决策：基于 GPX 轨迹或单�
 
 - **GPX 轨迹模式（`route`）**：
   ```bash
+  # 单日路线
   python3 scripts/analyze_route.py route /path/to/track.gpx \
     --date 2026-12-19 --start-time 07:30 --style day_light --party group
+
+  # 多日重装/小屋（营地拆分优先级：--camps > GPX <wpt> 营地标记 > 按每日工时自动切分）
+  python3 scripts/analyze_route.py route /path/to/multi_day.gpx \
+    --date 2026-12-19 --style heavy_camp --party solo --camps 10.5,22.0
   ```
 - **单点多日对比模式（`spot`）**：
   ```bash
   python3 scripts/analyze_route.py spot --lat 30.1328 --lon 118.1637 --elev 1864 \
     --date 2026-12-15 --days 3 --name 黄山
+  ```
+- **冷启动建档 / 行后配速自校准（`calibrate`）**：
+  ```bash
+  # 初始化默认画像（不会覆盖已有文件）
+  python3 scripts/analyze_route.py calibrate --init
+
+  # 用实测轨迹校准配速并安全写回顶部 JSON（保留下方 Markdown 装备库）
+  python3 scripts/analyze_route.py calibrate --gpx /path/to/actual.gpx --apply
   ```
 
 若脚本报错退出（如超出 Open-Meteo 15 天预报上限、断网或 429 耗尽），**直接如实报告错误原因，绝不编造数据或输出半份判定**。
@@ -77,9 +90,10 @@ description: 户外徒步气象风控与装备决策：基于 GPX 轨迹或单�
 - 如有 `scenery_info`（雾凇/云海/白化弱信号），作为 **INFO 景观看点**单列一句，注明不参与裁决（云海/白化须说明接口无云顶高度）。
 
 #### 三、时空节点速览表
-- **`route` 模式**：按时间顺序展示 `起点 → 垭口/山顶 → 折返临界点 → 终点`（重装加 `营地夜间`）的 **中位数预期值** 与 **最坏值（含高空风 `upper_wind_ms`）** 及模型一致性。
+- **`route` 单日模式**：按时间顺序展示 `起点 → 垭口/山顶 → 折返临界点 → 终点`（重装加 `营地夜间`）的 **中位数预期值** 与 **最坏值（含高空风 `upper_wind_ms`）** 及模型一致性。
+- **`route` 多日模式**：按 `Day 1 → Camp 1 夜间 → Day 2 → ...` 逐日列出每日里程/爬升/日落余量、关键航点与**每一夜营地独立评估**（最低温、体感最低、最坏阵风、降雪与营地 flags）。
 - **`spot` 模式**：按日期横向对比每日风险等级、上午/午后/夜间三段的关键指标、模型一致性与景观看点，并给出首选日期。
-- 若存在 `low_sample_fields`（如仅两家模型有值的 `visibility`、`freezing_level_height`），在表下用一句话注明「样本偏少」。
+- 若存在 `low_sample_fields`（如仅两家模型有值的 `visibility`、`freezing_level_height`），在表下用一句话注明「样本偏少」；若 `meta.ele_source == "dem_fallback"`，注明轨迹缺海拔已由 90 m DEM 补全。
 
 #### 四、个人装备对账单
 结合 `references/layering_guide.md` 与 `profile.md` 库存清单，拆分为三小块：
@@ -99,12 +113,12 @@ description: 户外徒步气象风控与装备决策：基于 GPX 轨迹或单�
 2. 个人舒适体感最低温和能接受的最大阵风大概是多少？有没有体验级一票否决项（如排斥白墙、泥泞或淋雨）？
 3. 常用核心服装与技术装备有哪些（硬壳、羽绒克重、冰爪、登山杖、露营睡袋温标等）？
 
-用户回复后，参照 `references/profile_template.md` 格式写入 `~/.config/hiking-weather-check/profile.md`。
+用户回复后，先运行 `python3 scripts/analyze_route.py calibrate --init`（或按 `references/profile_template.md`）生成 `~/.config/hiking-weather-check/profile.md`，再用 `calibrate --apply` 写入硬参数，并在下方 Markdown 填入软偏好与装备清单。
 
 ### 行后复盘自校准
-当用户爬完后反馈实际耗时、体感冷暖或新购装备时：
-- 按实际总耗时与标准 Naismith 估算的比值平滑微调 `pace_factor`（避免单次异常大幅跳变）。
-- 同步更新 `min_comfort_apparent_c`、`max_gust_ms` 或装备库存清单，写回 `~/.config/hiking-weather-check/profile.md` 并简短确认变更项。
+当用户爬完后反馈实际耗时、实测 GPX、体感冷暖或新购装备时：
+- 运行 `python3 scripts/analyze_route.py calibrate --gpx <track.gpx> [--actual-hours H] --apply` 自动按指数平滑更新 `pace_factor`（及其他明确调整的硬参数），脚本只会替换顶部 JSON 代码块、完整保留下方 Markdown。
+- 如有新购或淘汰装备，同步更新下方 Markdown 装备库存清单，并简短确认变更项。
 
 ---
 
