@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-**户外徒步气象风控 Agent Skill。** 把 GPX 轨迹或一座山和出行日期交给你的 AI Agent，它会拉取 Open-Meteo 四家模型预报，给出 `GO / CAUTION / NO-GO` 裁决、逐小时降水、最晚折返时间和对照你个人库存的装备核查，并生成手机版或 A4 版 PDF 简报。
+**户外徒步气象风控 Agent Skill。** 把 GPX 轨迹或一座山和出行日期交给你的 AI Agent，它会拉取 Open-Meteo 四家模型预报，给出 `GO / CAUTION / NO-GO` 裁决、逐小时降水、最晚折返时间、按体重估算的饮水与路粮，以及对照你个人库存的装备核查，并生成手机版或 A4 版 PDF 简报。
 
 适用于 Claude Code、Codex、Cursor 等支持 [Agent Skills](https://agentskills.io) 标准的 Agent。
 
@@ -27,8 +27,8 @@ Agent 会自己完成克隆、自检和环境检查，具体步骤写在 [`INSTA
 1. 把 GPX 轨迹（或山峰名称 + 海拔）和出行日期发给 Agent。没给日期时，Agent 会先问一句，不会自己猜。
 2. Agent 运行 `scripts/analyze_route.py` 拉取四家模型预报并算出裁决依据。
 3. 渲染前 Agent 会问你要哪种版式：**手机版**、**A4 打印版**，或两份都要。选过一次后同一对话里沿用，也可以记进 `profile.md`。
-4. 聊天里收到三行摘要（裁决、最晚折返时间、降水一句话）和 PDF。
-5. 行后把实测轨迹或耗时发给 Agent，它会校准你的个人配速。
+4. 聊天里收到四行摘要（裁决、最晚折返时间、降水一句话、带多少水和路粮）和 PDF。
+5. 行后把实测轨迹或耗时、实际喝了多少水吃了多少路粮发给 Agent，它会校准你的个人配速和补给倍率。
 
 ---
 
@@ -41,20 +41,22 @@ Agent 会自己完成克隆、自检和环境检查，具体步骤写在 [`INSTA
 5. **硬安全红线不可覆盖**：个人偏好只能收紧阈值，不能放过致命级红线（强雷暴、极端阵风、强湿冷失温、能见度 < 200 m、暴雨山洪、营地夜间极端天气）。能见度、CAPE、冻结层这类只有两家模型给值的字段，单家越线降为黄灯并注明是哪家，两家都越线才算红线。
 6. **积雪减速计入 ETA**：按行前 48 h 降雪分档放慢配速，最晚折返时间随之重算；也可以用 `--no-snow-pace` 关闭。
 7. **装备对照你的真实库存**：`profile.md` 里每件装备标「有 / 暂无 / 未写」，脚本据此给出 ✅ / ⚠️ / ❌。必带项是「暂无」时，裁决最高只能是 `CAUTION`。积雪或大风天会把手套、急救包单独列出。
-8. **多日营地拆分与行后自校准**：按 `--camps` > GPX `<wpt>` 营地标记 > `--max-day-hours` 的优先级拆分多日行程，逐夜评估 20:00–07:00 营地气象；可用实测轨迹平滑校准 `pace_factor`。
+8. **补给按体重和线路估算**：按体重 + 负重、距离、爬升下降、行进时长和气温，算出要带多少水、多少克路粮（多日逐日列出，另算营地用水和正餐），并提示电解质、保温杯热水和途中补水。水壶/水袋总容量作为「水具」进入装备核查。`profile.md` 没填体重时按 70 kg 估算并注明。
+9. **多日营地拆分与行后自校准**：按 `--camps` > GPX `<wpt>` 营地标记 > `--max-day-hours` 的优先级拆分多日行程，逐夜评估 20:00–07:00 营地气象；可用实测轨迹平滑校准 `pace_factor`。
 
 ---
 
 ## 简报结构
 
-PDF 和 Markdown 降级版都按下面六节输出（风速统一 `m/s`）：
+PDF 和 Markdown 降级版都按下面七节输出（风速统一 `m/s`）：
 
 1. **裁决与关键数**：`GO` / `CAUTION` / `NO-GO`、一句话结论和最多三条原因；距离/爬升、预计到终点、最晚折返、日落余量，决定裁决的那个数会高亮。命中硬安全红线时排在全文第一行。
 2. **降水**：逐小时逐模型降水表（连续无降水的时段合并成一行）、「n/4 家报了」的结论句、冻毛毛雨/冻雨提示，以及单模型触发的说明。
 3. **节点速览**：各节点的到达时间、最坏体感、最坏阵风和路面状态，配海拔剖面图（标折返线和暗冰节点）。
 4. **风险与时间卡点**：最难路段、行前 48 h 地面状态（是预报还是实况会注明）、积雪配速修正、模型分歧大的时段。
-5. **装备核查**：按 ❌ → ⚠️ → ✅ 排序，缺口附替代方案。
-6. **穿法**：行进层、山脊防风层、停歇保暖层的切换时机。
+5. **补给**：饮水总量（含 0.5 L 余量）与路粮克数，多日逐日表和营地用量，以及估算依据（体重、负重）。
+6. **装备核查**：按 ❌ → ⚠️ → ✅ 排序，缺口附替代方案。
+7. **穿法**：行进层、山脊防风层、停歇保暖层的切换时机。
 
 ### 两个版式预设
 
@@ -71,13 +73,14 @@ PDF 和 Markdown 降级版都按下面六节输出（风速统一 `m/s`）：
 ```text
 hiking-weather-check/
 ├── INSTALL.md                    # 给 Agent 看的安装与更新步骤
-├── SKILL.md                      # 核心入口：执行流程、坐标系两问、六节简报与 PDF 版式规则
+├── SKILL.md                      # 核心入口：执行流程、坐标系两问、七节简报与 PDF 版式规则
 ├── scripts/
 │   ├── analyze_route.py          # 确定性计算引擎（纯 Python 3.9+ 标准库，route / spot / calibrate）
 │   └── render_report.py          # 分析 JSON + brief → PDF，手机版 / A4 两个预设（需本机 Chrome/Chromium）
 └── references/
     ├── risk_matrix.md            # 红绿灯标准、硬安全红线、单模型规则、积雪配速与场景修正系数
     ├── layering_guide.md         # 分层穿衣策略与装备核查口径
+    ├── supply_guide.md           # 饮水与路粮估算公式、系数与行后校准
     ├── profile_template.md       # 冷启动建档用的个人画像模板（三态装备清单）
     ├── open-meteo-api.md         # Open-Meteo 多模型接口实测要点与坑位记录
     └── gpx-coordinates.md        # GPX 坐标系 DEM 对照判定法与 GCJ-02 纠偏公式
@@ -87,7 +90,7 @@ hiking-weather-check/
 
 ```text
 ~/.config/hiking-weather-check/
-├── profile.md                    # 顶部 JSON 硬参数 + 下方 Markdown 偏好与三态装备清单
+├── profile.md                    # 顶部 JSON 硬参数（含体重、补给倍率）+ 下方 Markdown 偏好与三态装备清单
 ├── reports/                      # PDF 简报：<日期>_<线路名>_手机版.pdf / _A4.pdf
 └── cache/
     ├── forecast/                 # 按「网格 + 日期 + 模型」缓存的预报响应（TTL 2 小时）
@@ -119,13 +122,13 @@ python3 scripts/analyze_route.py route /path/to/track.gpx \
 
 # 多日重装（营地拆分优先级：--camps 里程或 <wpt> 名 > GPX <wpt> 营地标记 > --max-day-hours 自动切分）
 python3 scripts/analyze_route.py route /path/to/multi_day.gpx \
-  --date 2026-12-19 --style heavy_camp --party solo --camps 10.5,22.0
+  --date 2026-12-19 --style heavy_camp --party solo --camps 10.5,22.0 --pack-kg 14
 ```
 
 - 默认按 WGS-84 读取，并用 Open-Meteo `/v1/elevation` 做 DEM 海拔对照检测坐标系。检测到疑似 GCJ-02 时**不自动纠偏**，由 Agent 先问轨迹来源、再问是否纠偏，确认后加 `--coord gcj02` 重跑（不修改原文件）。
 - GPX 缺 `<ele>` 时自动用 DEM 补全海拔，并标注 `ele_source: "dem_fallback"`。
 - GPX 自带时间与按个人配速的估算相差超过 30% 时，标注 `gpx_time_suspect`。两步路等平台的计划轨迹常带假时间。
-- 常用参数：`--style day_light|multi_hut|heavy_camp`、`--party solo|group|beginner`、`--pace`（临时覆盖配速系数）、`--no-snow-pace`（关闭积雪减速）、`--use-gpx-time`。
+- 常用参数：`--style day_light|multi_hut|heavy_camp`、`--party solo|group|beginner`、`--pace`（临时覆盖配速系数）、`--no-snow-pace`（关闭积雪减速）、`--use-gpx-time`、`--pack-kg`（本次背包总重，用于补给估算；默认 6 / 9 / 15 kg）。
 
 `route` 输出里的主要字段：
 
@@ -137,6 +140,7 @@ python3 scripts/analyze_route.py route /path/to/multi_day.gpx \
 | `past_48h_ground` | 行前 48 h 降水、降雪、最低温、路面标签；`is_forecast` 表示这段大部分是预报 |
 | `precip_timeline` | 出行日 06:00 到日落的逐小时逐模型降水，含位置、相态和结论句 |
 | `waypoints` | 各节点到达时间、中位数/最坏值、风险标签；`precip_window_mm` 是到达前后各 1 h 的累计降水 |
+| `supply_plan` | 饮水与路粮：逐日能量、水量、路粮克数，营地用量，总量与余量，估算依据和提醒 |
 | `gear_checklist` / `gear_status` | 装备清单、对照库存的状态，以及必带缺口导致的裁决上限 |
 
 ### 2. 无轨迹单点多日挑窗口（`spot` 模式）
@@ -144,8 +148,10 @@ python3 scripts/analyze_route.py route /path/to/multi_day.gpx \
 ```bash
 python3 scripts/analyze_route.py spot \
   --lat 30.1328 --lon 118.1637 --elev 1864 \
-  --date 2026-12-16 --days 3 --name 黄山
+  --date 2026-12-16 --days 3 --name 黄山 --hours 7
 ```
+
+`--hours` 可选：给了计划行进小时数，才会在每个日期下输出 `supply_plan`。
 
 实测输出节选（2026-12-14 拉取 12-16 ~ 12-18 黄山 1864 m 四模型）。能见度低于 200 m 的读数只来自 GFS，所以没有进红线，而是列在 `single_model_alerts`：
 
@@ -210,7 +216,7 @@ python3 scripts/render_report.py /tmp/analysis.json --brief /tmp/brief.json --na
 ```
 
 - `--preset` 可选 `mobile`（默认）、`a4`、`both`；`--out-dir` 改输出目录；`--chrome` 或环境变量 `CHROME_PATH` 指定浏览器路径。
-- brief 是 Agent 写的一份短 JSON（裁决、一句话结论、原因、风险、装备、穿法），字段和字数上限见 `scripts/render_report.py` 文件头。不传 `--brief` 时只渲染数据部分，装备按脚本判定的状态列出。
+- brief 是 Agent 写的一份短 JSON（裁决、一句话结论、原因、风险、补给建议、装备、穿法），字段和字数上限见 `scripts/render_report.py` 文件头。不传 `--brief` 时只渲染数据部分，装备按脚本判定的状态列出。
 - 超长字段会被截断，并在返回 JSON 的 `warnings` 里列出。A4 版超过 2 页时返回 `warning`。
 - 找不到 Chrome/Chromium 或转换失败时退出码为 3，HTML 仍会写出，Agent 改发 Markdown 简报。
 
@@ -222,6 +228,10 @@ python3 scripts/analyze_route.py calibrate --init
 
 # 根据实测轨迹计算并平滑更新 pace_factor（只改顶部 JSON，保留下方装备清单）
 python3 scripts/analyze_route.py calibrate --gpx /path/to/actual.gpx --apply
+
+# 写入体重；按实际喝掉的水、吃掉的路粮平滑更新 water_factor / food_factor
+python3 scripts/analyze_route.py calibrate --body-weight-kg 68 \
+  --water-planned-l 2.7 --water-used-l 3.2 --food-planned-g 470 --food-used-g 350 --apply
 ```
 
 ---
@@ -247,6 +257,7 @@ python3 scripts/analyze_route.py calibrate --gpx /path/to/actual.gpx --apply
 - 气象模型网格分辨率有限（ECMWF 约 9 km、GFS 约 13 km），沟谷涡流、背风涡等微地形效应无法从网格预报获取；`spot` 模式请尽量提供实测山顶海拔。
 - 积雪配速系数（5–10 cm ×1.1、10–20 cm ×1.25、≥20 cm ×1.4）是暂定值，还没有用雪天实测轨迹校准。Agent 首次触发时会问你是否认可。
 - 「GFS 在降水天常报偏低能见度」目前只是几次实测的观察，没有用实况数据核对过。单模型降级规则是按「样本只有两家」设计的，不依赖这个判断。
+- 饮水与路粮系数是暂定经验值，没有计入湿度和日晒，也没有用个人实测校准。行后用实际消耗校准 `water_factor` / `food_factor`。
 - PDF 渲染依赖本机 Chrome/Chromium；没有时只能拿到 Markdown 简报。
 - 数据来源：[Open-Meteo](https://open-meteo.com/)（CC-BY 4.0，免 key，非商业用途请遵守其日额度条款）。
 - 本工具仅作决策辅助，**不替代当地气象台官方预警（台风/暴雨/雷电/大风预警压过本地计算）、专业向导与实地观察**。

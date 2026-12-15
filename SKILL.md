@@ -1,6 +1,6 @@
 ---
 name: hiking-weather-check
-description: 户外徒步气象风控与装备决策：基于 GPX 轨迹或单点坐标，拉取 Open-Meteo 四模型与高空气压层预报，输出 GO/CAUTION/NO-GO 裁决、逐模型降水时间线、最晚折返点、时空节点速览与个人装备对账单，默认渲染为 A4 PDF 简报。Use when 用户询问某条轨迹或某座山某天能不能去、挑窗口期、装备穿衣建议、山上下撤判断，或行后复盘校准配速与装备档案。
+description: 户外徒步气象风控与装备决策：基于 GPX 轨迹或单点坐标，拉取 Open-Meteo 四模型与高空气压层预报，输出 GO/CAUTION/NO-GO 裁决、逐模型降水时间线、最晚折返点、时空节点速览、按体重估算的饮水与路粮量和个人装备对账单，默认渲染为 A4 PDF 简报。Use when 用户询问某条轨迹或某座山某天能不能去、挑窗口期、装备穿衣建议、带多少水和吃的、山上下撤判断，或行后复盘校准配速、补给量与装备档案。
 ---
 
 # hiking-weather-check
@@ -22,7 +22,8 @@ description: 户外徒步气象风控与装备决策：基于 GPX 轨迹或单�
 
 优先从用户原话和 GPX 自动提取信息：
 - **必填核心**：有 GPX 文件路径（走 `route`），或有山峰坐标 + 实测最高海拔（走 `spot`）；以及目标日期（或对比天数）。
-- **单次出行场景（`trip_context`）**：`--style`（`day_light` / `multi_hut` / `heavy_camp`）、`--party`（`solo` / `group` / `beginner`）、`--start-time`（默认 `07:30`）。
+- **单次出行场景（`trip_context`）**：`--style`（`day_light` / `multi_hut` / `heavy_camp`）、`--party`（`solo` / `group` / `beginner`）、`--start-time`（默认 `07:30`）、`--pack-kg`（本次背包总重，含水食；不给时按 style 默认 6 / 9 / 15 kg）。
+- **补给相关**：用户提到途中水源、山庄、小卖部时记下来，写进补给节的建议；不要为此单独追问。`spot` 模式用户说了计划走几小时时加 `--hours`，否则不出补给估算。
 - **日期缺失**：只发 GPX 不说日期时，先用一句话问出行日期，不要自己猜周末去跑。用户给了日期就按该日跑；换日期时整份重跑，不沿用旧日期结论。
 - **GPX 自带时间**：两步路等平台的计划轨迹时间戳常不可信，以脚本 `naismith_est_hours`（已乘 `pace_factor` 和积雪修正）为准，`gpx_recorded_hours` 仅作对照。`meta.gpx_time_suspect == true`（两者差 >30%）时，在报告里用一句话说明「轨迹自带时间不可信，已按个人配速估算」。
 - **最小化追问策略**：仅在强影响结论的关键变量缺失时（如既无 GPX 也无坐标、或日期完全未知），用**一句话**确认；其余走默认值，并在报告顶部透明标注本次默认假设。
@@ -30,7 +31,8 @@ description: 户外徒步气象风控与装备决策：基于 GPX 轨迹或单�
 ### 2. 读取个人画像
 
 检查是否存在 `~/.config/hiking-weather-check/profile.md`：
-- 若存在：读取其中的**软偏好、一票否决项与真实装备库存清单**（顶部 JSON 硬参数由脚本自动读取）。
+- 若存在：读取其中的**软偏好、一票否决项与真实装备库存清单**（顶部 JSON 硬参数由脚本自动读取，含体重 `body_weight_kg` 与补给倍率）。
+- 若顶部 JSON 的 `body_weight_kg` 为 `null` 或缺失：照常出报告（补给按 70 kg 估算并注明），在文末用一句话问体重，答复后 `calibrate --body-weight-kg <kg> --apply` 写入并重算补给数。只问一次，用户不想说就不再问。
 - 若不存在：不要阻断本次评估，先按默认基线跑完并出报告，最后执行「冷启动自动建档」。
 
 ### 3. 调用计算脚本
@@ -50,7 +52,7 @@ description: 户外徒步气象风控与装备决策：基于 GPX 轨迹或单�
 - **单点多日对比模式（`spot`）**：
   ```bash
   python3 scripts/analyze_route.py spot --lat 30.1328 --lon 118.1637 --elev 1864 \
-    --date 2026-12-15 --days 3 --name 黄山
+    --date 2026-12-15 --days 3 --name 黄山 --hours 7   # --hours 可选，给了才按日期估算补给
   ```
 - **冷启动建档 / 行后配速自校准（`calibrate`）**：
   ```bash
@@ -77,7 +79,7 @@ description: 户外徒步气象风控与装备决策：基于 GPX 轨迹或单�
 
 ### 5. 写简报并渲染 PDF
 
-产出 PDF 简报，聊天里只发三行摘要 + PDF。版式有两个预设（手机版 / A4 打印版），渲染前先问用户要哪个，见下文「渲染 PDF」。PDF 和 Markdown 降级版共用下面的六节结构（短句直给、数字带单位、风速用 **m/s**）。
+产出 PDF 简报，聊天里只发四行摘要 + PDF。版式有两个预设（手机版 / A4 打印版），渲染前先问用户要哪个，见下文「渲染 PDF」。PDF 和 Markdown 降级版共用下面的七节结构（短句直给、数字带单位、风速用 **m/s**）。
 
 > **硬安全护栏（Safety Floor）**：只要 `safety_override_alerts` 数组**非空**，必须在整份报告的**第一行**用醒目警示列出所有触发红线，严禁被个人偏好淡化或覆盖。
 >
@@ -89,7 +91,7 @@ description: 户外徒步气象风控与装备决策：基于 GPX 轨迹或单�
 - 明确给出：`GO（绿灯）` / `CAUTION（黄灯，附条件出行）` / `NO-GO（红灯，建议改期）`。
 - 用 **2 句话**说明决定性原因，**明确区分「安全风险」与「体验/偏好落空」**（例如安全可行但大概率白墙无景，须讲清属于体验落空而非致命风险）。
 - **装备适配联动规则**：`gear_status.verdict_cap == "CAUTION"`（存在 `REQUIRED` 项库存为「暂无」）时，即使气象本身未触及红灯，裁决也**必须**降级为 `CAUTION（补齐装备后可行）` 或 `NO-GO`。
-- 一行透明标注本次默认假设（出发时间、负重、队伍、模型组合、是否已加载 `profile.md`、是否计入积雪减速）。
+- 一行透明标注本次默认假设（出发时间、负重、体重是否为默认值、队伍、模型组合、是否已加载 `profile.md`、是否计入积雪减速）。
 - 关键数：距离/爬升、预计到终点（`eta_finish`）、**最晚折返时间**（`point_of_no_return.latest_turnaround`）、日落余量（`daylight_buffer_min`）。若 `topology_uncertain` 为真，注明「拓扑存疑」。
 
 #### 二、降水（紧跟裁决，不得省略）
@@ -114,14 +116,24 @@ description: 户外徒步气象风控与装备决策：基于 GPX 轨迹或单�
 - 多模型分歧点（`model_agreement` 为 `MEDIUM`/`LOW` 的时段，或 `POST_MIDPOINT_SPREAD` 后半程分歧；超过 72h 预报必须标注「临行前 12h 复跑」）。
 - 如有 `scenery_info`（雾凇/云海/白化弱信号），作为 **INFO 景观看点**单列一句，注明不参与裁决（云海/白化须说明接口无云顶高度）。
 
-#### 五、装备核查
+#### 五、补给（饮水与食物）
+数字只用 `supply_plan`（`route`）或 `days[].supply_plan`（`spot` 加了 `--hours` 时），不要自己估。算法和系数见 `references/supply_guide.md`。
+- 写出总量：饮水 `totals.water_l`（含 `reserve_water_l` 余量）、食物 `totals.food_g` 与 `food_kcal`（含 400 kcal 应急）。单日再给一个每小时喝多少（`water_l_per_h`）。
+- 多日：按 `days[]` 逐日列水和路粮；`camp` 非空时另列营地用水（L/晚）和正餐（g/晚）。
+- 注明估算依据：体重、负重。`body_weight_assumed` 或 `pack_assumed` 为真时写「按默认值估算」。
+- `notes` 照录（电解质、保温杯热水、≥ 3 L 时确认途中补水等）。
+- 你能补充的只有线路相关的事：途中水源或山庄（能补水就少背）、闷热暴晒（可建议多带 0.5–1 L）、何时吃（每 1–1.5 h 吃 150–250 kcal）。推测的水源要写「未确认」。
+- 水具容量已作为 `gear_checklist` 中的「水具」项进入装备核查，不要在补给节重复判 ✅ / ❌。
+- 补给不参与裁决，但单日饮水超过水具容量且途中无水源时，在风险节写一句。
+
+#### 六、装备核查
 脚本已把 `gear_checklist` 每项的 `needs` 对上 `profile.md` 的三态库存，给出 `status` 和汇总 `gear_status`：
 - `ok` → `✅ 已适配`：点名具体带哪件（取 `inventory_notes`，如「700 蓬厚羽绒服」）。「有」只代表拥有，规格存疑时仍可改标 ⚠️（如鞋防水等级、冰爪与鞋的适配）。
 - `confirm` → `⚠️ 需确认`：有一项是「未写」或库存里没有，行前清点。
 - `gap` → `❌ 装备缺口`：有一项是「暂无」。`REQUIRED` 的缺口必须联动裁决降级（见 `gear_status.required_gaps`）；有 `fallback` 时照写替代方案（如防风手套缺时「至少带两副普通手套轮换」）。
 - 不要把同一件装备这次打 ⚠️、下次打 ❌：以脚本的 `status` 为准，只能往更严的方向调，并说明原因。
 
-#### 六、穿法
+#### 七、穿法
 动态 / 静态切换：行进层、暴露山脊防风层、停歇/垭口/营地静态保暖层分别在什么时候穿脱（依据 `references/layering_guide.md`）。
 
 > 末尾用一句话提醒：本判定不替代当地气象台官方预警（台风/暴雨/雷电/大风预警压过本地计算）与实地观察。
@@ -139,6 +151,7 @@ description: 户外徒步气象风控与装备决策：基于 GPX 轨迹或单�
    - `reasons` ≤ 3 条，每条 ≤ 40 字，不要重复 headline。
    - `key_metric` 指定要高亮的关键数（通常是决定裁决的那个，比如日落余量）。不填时，日落余量不足会自动高亮。
    - `gear` 每条 ≤ 40 字，`mark` 用 `gap` / `confirm` / `ok`，渲染时按 ❌ → ⚠️ → ✅ 排序。
+   - `supply` ≤ 3 条，每条 ≤ 50 字，只写线路相关的补给建议（水源、山庄、何时吃）。总量、逐日表和 `notes` 由脚本从 `supply_plan` 自动渲染，不要重写。
 
    超长的字段会被截断，并在返回 JSON 的 `warnings` 里列出。看到 `warnings` 就改短 brief 再渲染一次，不要把带「…」的版本发出去。
 3. 运行：
@@ -149,14 +162,15 @@ description: 户外徒步气象风控与装备决策：基于 GPX 轨迹或单�
    输出到 `~/.config/hiking-weather-check/reports/<日期>_<线路名>_手机版.pdf` 或 `_A4.pdf`。手机版是一张按内容裁高的长页，没有页数限制。A4 版在返回 JSON 里出现 `warning`（超过 2 页）时精简 brief 后重渲染。
 
    **用户要求重新生成时**：加 `--no-cache` 重跑分析。缓存 TTL 2 h，过期前会拿到旧数据。重跑后，在回复里列出和上一版不同的数（积雪、降水时段、阵风、折返时间）。
-4. 聊天里只发三行，再附 PDF：
+4. 聊天里只发四行，再附 PDF：
    - 裁决（含一句原因）
    - 最晚折返时间（含折返点 km）
    - 降水一句话（几家报了、什么时段、什么相态）
-5. **降级**：脚本退出码为 3（找不到 Chrome/Chromium 或转换失败）时，不发 PDF，改在聊天里按上面六节输出 Markdown 简报。用户明确要文字版时也走 Markdown。
+   - 补给一句话（带多少水、多少克路粮；体重未填时加「按 70 kg 估算」）
+5. **降级**：脚本退出码为 3（找不到 Chrome/Chromium 或转换失败）时，不发 PDF，改在聊天里按上面七节输出 Markdown 简报。用户明确要文字版时也走 Markdown。
 
 ### 6. 行前复跑
-用户确认出行日期且距出发 ≥ 2 天时，问一句是否要在出发前一晚 20:00 自动复跑。用户同意后，用当前 Agent 环境支持的一次性定时任务（cron / 定时提醒）重跑同一命令，把新结果和本次结果比较，只推送变化项：裁决、降水结论、最晚折返时间。没有变化就发一句「复跑无变化」。不支持定时任务的环境，改为提醒用户出发前一晚自己发一次。
+用户确认出行日期且距出发 ≥ 2 天时，问一句是否要在出发前一晚 20:00 自动复跑。用户同意后，用当前 Agent 环境支持的一次性定时任务（cron / 定时提醒）重跑同一命令，把新结果和本次结果比较，只推送变化项：裁决、降水结论、最晚折返时间、饮水总量（变化 ≥ 0.5 L 才算）。没有变化就发一句「复跑无变化」。不支持定时任务的环境，改为提醒用户出发前一晚自己发一次。
 
 ---
 
@@ -164,15 +178,17 @@ description: 户外徒步气象风控与装备决策：基于 GPX 轨迹或单�
 
 ### 冷启动自动建档
 当 `meta.profile_loaded == false` 时，先完整输出本次评估报告，然后在文末用 **3–4 个简短问题**引导用户建立本地档案：
-1. 平时配速节奏偏快、标准还是偏慢（含拍照休息）？希望日落前至少留多少分钟余量？
+1. 平时配速节奏偏快、标准还是偏慢（含拍照休息）？希望日落前至少留多少分钟余量？体重大概多少 kg（用来算带多少水和吃的）？
 2. 个人舒适体感最低温和能接受的最大阵风大概是多少？有没有体验级一票否决项（如排斥白墙、泥泞或淋雨）？
-3. 常用核心服装与技术装备有哪些（硬壳、羽绒克重、冰爪、登山杖、露营睡袋温标等）？
+3. 常用核心服装与技术装备有哪些（硬壳、羽绒克重、冰爪、登山杖、水壶/水袋总容量、露营睡袋温标等）？
 
-用户回复后，先运行 `python3 scripts/analyze_route.py calibrate --init`（或按 `references/profile_template.md`）生成 `~/.config/hiking-weather-check/profile.md`，再用 `calibrate --apply` 写入硬参数，并在下方 Markdown 填入软偏好与装备清单（装备按 `- 名称：有 / 暂无 / 未写（备注）` 三态逐行写）。
+用户回复后，先运行 `python3 scripts/analyze_route.py calibrate --init`（或按 `references/profile_template.md`）生成 `~/.config/hiking-weather-check/profile.md`，再用 `calibrate --apply` 写入硬参数（体重用 `--body-weight-kg`），并在下方 Markdown 填入软偏好与装备清单（装备按 `- 名称：有 / 暂无 / 未写（备注）` 三态逐行写）。
 
 ### 行后复盘自校准
 当用户爬完后反馈实际耗时、实测 GPX、体感冷暖或新购装备时：
 - 运行 `python3 scripts/analyze_route.py calibrate --gpx <track.gpx> [--actual-hours H] --apply` 自动按指数平滑更新 `pace_factor`（及其他明确调整的硬参数），脚本只会替换顶部 JSON 代码块、完整保留下方 Markdown。
+- 用户说了实际喝了多少水、吃了多少路粮（或「水带少了/剩了一半」这类可换算成数的话）时，用上次的 `supply_plan` 作计划量，运行 `calibrate --water-planned-l P --water-used-l U --food-planned-g P --food-used-g U --apply` 更新 `water_factor` / `food_factor`（计划量取法见 `references/supply_guide.md`）。只有一项就只传那一项；换算不出数字时先问一句。
+- 体重变了用 `calibrate --body-weight-kg <kg> --apply` 更新。
 - 如有新购或淘汰装备，同步更新下方 Markdown 装备库存清单，并简短确认变更项。
 
 ---
@@ -183,6 +199,7 @@ description: 户外徒步气象风控与装备决策：基于 GPX 轨迹或单�
 - `scripts/render_report.py` —— 把分析 JSON + brief 渲染成 PDF，含手机版 / A4 打印版两个预设（标准库 + 本机 Chrome headless；无 Chrome 时退回 Markdown）
 - `references/risk_matrix.md` —— 四层风控红绿灯标准、硬安全护栏与场景修正系数表
 - `references/layering_guide.md` —— 按温区、阵风（m/s）、降水/暗冰的分层穿衣策略
+- `references/supply_guide.md` —— 按体重、负重、线路强度与气温估算饮水和食物的公式、系数与行后校准
 - `references/profile_template.md` —— 冷启动建档用的个人画像模板
 - `references/open-meteo-api.md` —— Open-Meteo 接口约定与实测注意事项
 - `references/gpx-coordinates.md` —— GPX 坐标系 DEM 对照判定法与 GCJ-02 纠偏公式

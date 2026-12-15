@@ -30,6 +30,8 @@ Brief JSON (only verdict is required):
   "precip_notes": ["进入下撤段之前穿好冰爪"],       # <= 2 items, <= 60 chars each
   "risks": ["折返：13:42 前要过 km 8.0"],          # <= 5 items, <= 60 chars each
   "gear": [{"mark": "gap", "text": "防风手套：带两副普通手套轮换"}],  # mark: gap / confirm / ok
+  "supply": ["山庄可买水，出发带 1.5 L 即可"],    # <= 3 items, <= 50 chars each; numbers
+                                                 # come from supply_plan, write only route-specific advice
   "layering": ["上坡：内层 + 抓绒，冲锋衣进包"],   # <= 4 items, <= 50 chars each
   "assumptions": "07:30 出发 · 结伴 · 四模型"     # <= 60 chars
 }
@@ -75,6 +77,7 @@ CHROME_CANDIDATES = [
 LIMITS = {
     "title": 24, "subtitle": 30, "verdict_tag": 10, "headline": 40, "assumptions": 60,
     "reasons": (3, 40), "precip_notes": (2, 60), "risks": (5, 60), "gear_text": 40, "layering": (4, 50),
+    "supply": (3, 50),
 }
 
 # Layout presets. Everything that differs between mobile and print lives here.
@@ -149,7 +152,7 @@ def normalize_brief(brief: Dict[str, Any], warnings: List[str]) -> Dict[str, Any
     for k in ("title", "subtitle", "verdict_tag", "headline", "assumptions"):
         if b.get(k):
             b[k] = clip(b[k], LIMITS[k], k, warnings)
-    for k in ("reasons", "precip_notes", "risks", "layering"):
+    for k in ("reasons", "precip_notes", "risks", "layering", "supply"):
         b[k] = clip_list(b.get(k) or [], LIMITS[k], k, warnings)
     gear = []
     for g in b.get("gear") or []:
@@ -393,6 +396,76 @@ def spot_table(r: Dict[str, Any]) -> str:
     return out + "</table>"
 
 
+def _supply_basis(sp: Dict[str, Any]) -> str:
+    return "按体重 %g kg%s、负重 %g kg%s 估算%s。" % (
+        sp.get("body_weight_kg"), "（默认）" if sp.get("body_weight_assumed") else "",
+        sp.get("pack_kg"), "（默认）" if sp.get("pack_assumed") else "",
+        "，已乘个人倍率 水 ×%g / 粮 ×%g" % (sp.get("water_factor"), sp.get("food_factor"))
+        if (sp.get("water_factor"), sp.get("food_factor")) != (1.0, 1.0) else "")
+
+
+def supply_section(r: Dict[str, Any], b: Dict[str, Any], cols: int = 1, compact: bool = False) -> str:
+    """Water / food plan from supply_plan (route) or days[].supply_plan (spot --hours)."""
+    sp = r.get("supply_plan")
+    out = ""
+    if sp:
+        T = sp.get("totals") or {}
+        water_k = "饮水（全程行进）" if len(sp.get("days") or []) > 1 else "饮水（行进）"
+        if compact:  # A4: one line instead of two KPI boxes, keeps the brief within 2 pages
+            out += '<p class="lead">%s %s L（含余量 %s L）· 食物 %s g（约 %s kcal，含应急 %s kcal）</p>' % (
+                water_k, T.get("water_l"), T.get("reserve_water_l"),
+                T.get("food_g"), T.get("food_kcal"), T.get("reserve_food_kcal"))
+        else:
+            out += '<div class="kpis supply">'
+            out += '<div class="kpi"><span class="k">%s</span><b>%s L</b><span class="sub">含余量 %s L</span></div>' % (
+                water_k, T.get("water_l"), T.get("reserve_water_l"))
+            out += '<div class="kpi"><span class="k">食物</span><b>%s g</b><span class="sub">约 %s kcal，含应急 %s kcal</span></div>' % (
+                T.get("food_g"), T.get("food_kcal"), T.get("reserve_food_kcal"))
+            out += "</div>"
+        days = sp.get("days") or []
+        camp = sp.get("camp")
+        if (len(days) > 1 or camp) and compact:
+            segs = ["Day %s：%s h · %s L · 路粮 %s g" % (d["day"], d["hours"], d["water_l"], d["trail_food_g"]) for d in days]
+            if camp:
+                segs.append("营地 ×%s 晚：%s L/晚 · 正餐 %s g/晚" % (
+                    camp["nights"], camp["water_l_per_night"], camp["meal_g_per_night"]))
+            out += '<p class="cap">%s。%s</p>' % (e("；".join(segs)), e(_supply_basis(sp)))
+        elif len(days) > 1 or camp:
+            out += '<table class="nodes"><tr><th class="l">日程</th><th>行进</th><th>水</th><th>路粮</th></tr>'
+            for d in days:
+                out += "<tr><td class='l'>Day %s</td><td>%s h</td><td>%s L</td><td>%s g</td></tr>" % (
+                    d["day"], d["hours"], d["water_l"], d["trail_food_g"])
+            if camp:
+                out += "<tr><td class='l'>营地 ×%s 晚</td><td>—</td><td>%s L/晚</td><td>%s g/晚</td></tr>" % (
+                    camp["nights"], camp["water_l_per_night"], camp["meal_g_per_night"])
+            out += "</table>"
+        elif days:
+            d = days[0]
+            out += '<p class="cap">行进 %s h，约 %s L/h，参考气温 %s°C。</p>' % (
+                d["hours"], d.get("water_l_per_h"), d.get("temp_ref_c"))
+        if not ((len(days) > 1 or camp) and compact):
+            out += '<p class="cap">%s</p>' % e(_supply_basis(sp))
+        notes = list(sp.get("notes") or [])
+    else:
+        rows = [(d["date"], d["supply_plan"]) for d in r.get("days", []) if d.get("supply_plan")]
+        if not rows:
+            return ""
+        out += '<table class="nodes"><tr><th class="l">日期</th><th>参考气温</th><th>水</th><th>食物</th></tr>'
+        for ds, s in rows:
+            T = s.get("totals") or {}
+            out += "<tr><td class='l'>%s</td><td>%s°C</td><td>%s L</td><td>%s g</td></tr>" % (
+                ds[5:], s["days"][0].get("temp_ref_c"), T.get("water_l"), T.get("food_g"))
+        out += "</table>"
+        out += '<p class="cap">%s</p>' % e(_supply_basis(rows[0][1]))
+        notes = list(rows[0][1].get("notes") or [])
+    notes = [n for n in notes if not n.startswith(("profile.md 未填体重", "负重按"))]
+    items = list(b.get("supply") or []) + notes
+    if not items:
+        return out
+    return out + '<ul class="supply-notes" style="column-count:%d">' % cols + "".join(
+        "<li>%s</li>" % e(i) for i in items) + "</ul>"
+
+
 def gear_section(b: Dict[str, Any], r: Dict[str, Any], cols: int) -> str:
     gear = b.get("gear")
     if not gear:
@@ -430,6 +503,8 @@ h2 { font-size:%(h2)spt; margin:18px 0 8px; padding-bottom:4px; border-bottom:1.
 .kpi b { display:block; font-size:%(kpi)spt; line-height:1.25; white-space:nowrap; }
 .kpi .sub { display:block; color:#5f6d75; font-size:%(small)spt; }
 .kpi.hot { border-color:#b42318; background:#fdecea; } .kpi.hot b { color:#b42318; }
+.kpis.supply { grid-template-columns:repeat(2,1fr); margin-bottom:4px; }
+.supply-notes { column-gap:20px; margin:2px 0; } .supply-notes li { break-inside:avoid; margin:1px 0; }
 table { border-collapse:collapse; width:100%%; font-size:%(table)spt; break-inside:avoid; margin:4px 0; }
 th, td { border-bottom:1px solid #e3e8ec; padding:5px 4px; text-align:center; vertical-align:middle; }
 th { color:#5f6d75; font-weight:600; border-bottom:1.5px solid #c9d2d8; }
@@ -507,6 +582,10 @@ def build_html(r: Dict[str, Any], b: Dict[str, Any], preset: str) -> str:
     if b.get("risks"):
         parts.append("<h2>风险与时间卡点</h2>")
         parts.append(ul(b["risks"]))
+    supply_html = supply_section(r, b, P["gear_cols"], compact=(preset == "a4"))
+    if supply_html:
+        parts.append("<h2>补给</h2>")
+        parts.append(supply_html)
     parts.append("<h2>装备核查</h2>")
     parts.append(gear_section(b, r, P["gear_cols"]))
     if b.get("layering"):
@@ -597,7 +676,7 @@ def render_one(r: Dict[str, Any], b: Dict[str, Any], preset: str, pdf_path: str,
     out["pages"] = count_pdf_pages(pdf_path)
     limit = PRESETS[preset]["max_pages"]
     if limit and out["pages"] and out["pages"] > limit:
-        out["warning"] = "超过 %d 页：精简 brief 的 risks / gear / layering 后重渲染" % limit
+        out["warning"] = "超过 %d 页：精简 brief 的 risks / gear / supply / layering 后重渲染" % limit
     return out
 
 

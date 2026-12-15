@@ -73,6 +73,9 @@ DEFAULT_PROFILE = {
     "min_comfort_apparent_c": -5.0,
     "max_gust_ms": 12.0,
     "mud_precip_48h_mm": 15.0,
+    "body_weight_kg": None,   # None -> supply plan assumes DEFAULT_BODY_WEIGHT_KG and says so
+    "water_factor": 1.0,
+    "food_factor": 1.0,
 }
 
 MODEL_SHORT = {
@@ -99,6 +102,28 @@ PHASE_CN = {
 # Provisional defaults from the 2026-12-14 spec review; confirm with the user or
 # calibrate after a snowy hike before treating them as personal values.
 SNOW_PACE_TIERS = [(20.0, 1.4), (10.0, 1.25), (5.0, 1.1)]
+
+# Supply (water / food) model. Provisional field estimates, see
+# references/supply_guide.md; users tune water_factor / food_factor after hikes.
+DEFAULT_BODY_WEIGHT_KG = 70.0
+DEFAULT_PACK_KG = {"day_light": 6.0, "multi_hut": 9.0, "heavy_camp": 15.0}
+KCAL_PER_KG_KM = 0.6           # horizontal walking, per kg of body + pack
+KCAL_PER_KG_100M_UP = 1.0      # ~ m*g*h at ~25 % muscular efficiency (0.98 rounded)
+KCAL_PER_KG_100M_DOWN = 0.3    # braking / eccentric work on descent
+TRAIL_TERRAIN = 1.2            # mountain trail vs. paved road
+COLD_ENERGY_MULT = 1.1         # median feels-like <= 0 C: shivering / heavier clothing
+SPOT_KCAL_PER_KG_H = 5.5       # spot mode has no route: time-based estimate (~MET 6)
+WATER_ML_PER_KCAL = 1.2        # ~0.5 L/h for a moderate hike at 15-25 C
+# (min reference temp C, factor); below the last tier WATER_TEMP_COLD applies
+WATER_TEMP_TIERS = [(30.0, 1.6), (25.0, 1.3), (15.0, 1.0), (5.0, 0.75)]
+WATER_TEMP_COLD = 0.6
+HIGH_ALT_WATER_MULT = 1.2      # > 3500 m: dry air, faster breathing
+FOOD_KCAL_PER_G = 4.0          # mixed trail food (bars, nuts, dried fruit, jerky)
+TRAIL_FOOD_FRACTION = 0.5      # eat ~half of what you burn while moving
+RESERVE_WATER_L = 0.5
+RESERVE_FOOD_KCAL = 400
+CAMP_WATER_L_PER_NIGHT = 1.5   # dinner, breakfast, hot drinks (from camp water source)
+CAMP_MEAL_KCAL_PER_KG = 18.0   # dinner + breakfast per night
 
 DEFAULT_CONFIG_DIR = os.path.expanduser("~/.config/hiking-weather-check")
 CACHE_TTL_SEC = 7200       # 2 hours for forecast cache
@@ -134,6 +159,8 @@ GEAR_ALIASES = {
     "墨镜": ["太阳镜"],
     "防风镜": ["雪镜"],
     "保温杯": [],
+    "水具": ["水壶", "水袋", "饮水容器"],
+    "净水": ["净水片", "滤水器", "净水器"],
     "防雨罩": ["背包防雨罩"],
     "冰爪": [],
     "雪套": [],
@@ -388,9 +415,14 @@ def save_profile_params(path: str, updates: Dict[str, float]) -> Dict[str, float
         raise RuntimeError("Top JSON block in %s is not an object." % path)
     for k, v in updates.items():
         if k in DEFAULT_PROFILE and v is not None:
-            parsed[k] = round(float(v), 3) if k == "pace_factor" else (
-                int(round(v)) if k == "sunset_buffer_min" else round(float(v), 1)
-            )
+            if k == "pace_factor":
+                parsed[k] = round(float(v), 3)
+            elif k == "sunset_buffer_min":
+                parsed[k] = int(round(v))
+            elif k in ("water_factor", "food_factor"):
+                parsed[k] = round(float(v), 2)
+            else:
+                parsed[k] = round(float(v), 1)
     new_json = json.dumps(parsed, ensure_ascii=False, indent=2)
     new_text = text[: m.start(2)] + new_json + text[m.end(2) :]
     tmp = path + ".tmp.%d" % os.getpid()
@@ -2236,6 +2268,7 @@ def build_gear_checklist(
     min_daylight_buffer_min: Optional[int] = None,
     required_buffer_min: int = 60,
     start_before_sunrise: bool = False,
+    supply: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, str]]:
     """
     Deterministically derive a Gear Suitability Checklist from route geometry,
@@ -2448,15 +2481,25 @@ def build_gear_checklist(
     else:
         add("基础急救包", "safety_emergency", "REQUIRED", "山区常规外伤处理兜底", ["急救包"])
 
-    # 5. Hydration & nutrition sized to route length/duration
-    if est_hours is not None and (est_hours >= 6.0 or (distance_km or 0) >= 14.0):
-        water_note = "≥2.0L 饮水（低温配保温杯热水）+ 电解质与高热量路粮" if (min_app is not None and min_app <= 0.0) else "≥2.0L 饮水 + 电解质与足量路粮"
+    # 5. Water containers sized by supply_plan (amounts themselves live in supply_plan)
+    if supply:
+        cap = supply.get("max_day_water_l") or 0.0
         add(
-            water_note,
-            "safety_emergency",
+            "水具（单日容量 ≥ %.1f L）" % cap,
+            "supply",
             "REQUIRED",
-            "预计耗时 %.1f h（%.1f km），需足量补水防疲劳与抽筋" % (est_hours, distance_km or 0.0),
+            "补给估算单日饮水 %.1f L（含 %.1f L 余量），核对水壶/水袋总容量"
+            % (cap, supply.get("totals", {}).get("reserve_water_l", RESERVE_WATER_L)),
+            ["水具"],
         )
+        if supply.get("camp") or len(supply.get("days") or []) > 1:
+            add(
+                "净水片/滤水器",
+                "supply",
+                "RECOMMENDED",
+                "多日行程靠途中水源补水，未处理的山泉溪水有肠道感染风险",
+                ["净水"],
+            )
 
     # 6. High altitude (> 3500 m)
     if high_altitude:
@@ -2625,6 +2668,170 @@ def _snow_pace_record(past_48h: Dict[str, Any], enabled: bool) -> Dict[str, Any]
     return rec
 
 
+# --------------------------------------------------------------------------- #
+# Supply plan (water / food), see references/supply_guide.md
+# --------------------------------------------------------------------------- #
+def _water_temp_factor(temp_c: Optional[float]) -> float:
+    if temp_c is None:
+        return 1.0
+    for th, f in WATER_TEMP_TIERS:
+        if temp_c >= th:
+            return f
+    return WATER_TEMP_COLD
+
+
+def supply_day_stats(
+    windows: List[Dict[str, Any]],
+    day: int,
+    hours: float,
+    distance_km: Optional[float] = None,
+    gain_m: Optional[float] = None,
+    loss_m: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Collect what the supply model needs for one hiking day from evaluated windows."""
+    temps = [w["median"]["temp_c"] for w in windows if (w.get("median") or {}).get("temp_c") is not None]
+    apps = [w["median"]["apparent_c"] for w in windows if (w.get("median") or {}).get("apparent_c") is not None]
+    return {
+        "day": day,
+        "hours": hours,
+        "distance_km": distance_km,
+        "gain_m": gain_m,
+        "loss_m": loss_m,
+        "temp_ref_c": max(temps) if temps else None,
+        "min_temp_c": min(temps) if temps else None,
+        "min_apparent_c": min(apps) if apps else None,
+    }
+
+
+def build_supply_plan(
+    profile: Dict[str, Any],
+    style: str,
+    pack_kg_arg: Optional[float],
+    days: List[Dict[str, Any]],
+    nights: int,
+    high_altitude: bool,
+) -> Dict[str, Any]:
+    """
+    Deterministic water / food estimate per hiking day, scaled by body weight + pack.
+      energy = (body + pack) x (0.6/km + 1.0/100 m up + 0.3/100 m down) x 1.2 terrain
+               + body x 1.0 kcal/kg/h resting      (x1.1 when median feels-like <= 0 C)
+      water  = energy x 1.2 ml/kcal x temp factor x water_factor (+0.5 L reserve once)
+      food   = energy x 0.5 x food_factor (+400 kcal reserve once), 4 kcal/g
+    Without distance (spot --hours) energy = (body + pack) x 5.5 kcal/kg/h.
+    """
+    bw = profile.get("body_weight_kg")
+    bw_assumed = not isinstance(bw, (int, float)) or not (25.0 <= float(bw) <= 200.0)
+    body = DEFAULT_BODY_WEIGHT_KG if bw_assumed else float(bw)
+    pack_assumed = pack_kg_arg is None
+    pack = DEFAULT_PACK_KG.get(style, 6.0) if pack_assumed else max(0.0, float(pack_kg_arg))
+    wf = float(profile.get("water_factor") or 1.0)
+    ff = float(profile.get("food_factor") or 1.0)
+    mass = body + pack
+
+    day_out: List[Dict[str, Any]] = []
+    tot_water = 0.0
+    tot_trail_kcal = 0.0
+    any_cold = False
+    hot = False
+    for d in days:
+        h = max(0.0, float(d.get("hours") or 0.0))
+        if d.get("distance_km") is not None:
+            per_kg = (
+                KCAL_PER_KG_KM * float(d["distance_km"])
+                + KCAL_PER_KG_100M_UP * float(d.get("gain_m") or 0.0) / 100.0
+                + KCAL_PER_KG_100M_DOWN * float(d.get("loss_m") or 0.0) / 100.0
+            ) * TRAIL_TERRAIN
+            energy = mass * per_kg + body * 1.0 * h
+        else:
+            energy = mass * SPOT_KCAL_PER_KG_H * h
+        app = d.get("min_apparent_c")
+        if app is not None and app <= 0.0:
+            energy *= COLD_ENERGY_MULT
+        tref = d.get("temp_ref_c")
+        tf = _water_temp_factor(tref)
+        water_l = energy * WATER_ML_PER_KCAL / 1000.0 * tf * wf * (HIGH_ALT_WATER_MULT if high_altitude else 1.0)
+        trail_kcal = energy * TRAIL_FOOD_FRACTION * ff
+        tot_water += water_l
+        tot_trail_kcal += trail_kcal
+        if (d.get("min_temp_c") is not None and d["min_temp_c"] <= 0.0) or (app is not None and app <= -5.0):
+            any_cold = True
+        if tref is not None and tref >= 25.0:
+            hot = True
+        day_out.append({
+            "day": d.get("day", len(day_out) + 1),
+            "hours": round(h, 1),
+            "energy_kcal": int(round(energy, -1)),
+            "temp_ref_c": tref,
+            "water_temp_factor": tf,
+            "water_l": round(water_l, 1),
+            "water_l_per_h": round(water_l / h, 2) if h > 0 else None,
+            "trail_food_kcal": int(round(trail_kcal, -1)),
+            "trail_food_g": int(round(trail_kcal / FOOD_KCAL_PER_G, -1)),
+        })
+
+    camp_obj: Optional[Dict[str, Any]] = None
+    camp_food_kcal = 0.0
+    if nights > 0:
+        meal_kcal = CAMP_MEAL_KCAL_PER_KG * body * ff
+        camp_food_kcal = meal_kcal * nights
+        camp_obj = {
+            "nights": nights,
+            "water_l_per_night": CAMP_WATER_L_PER_NIGHT,
+            "meal_kcal_per_night": int(round(meal_kcal, -1)),
+            "meal_g_per_night": int(round(meal_kcal / FOOD_KCAL_PER_G, -1)),
+        }
+
+    max_day_water = max((x["water_l"] for x in day_out), default=0.0)
+    food_kcal = tot_trail_kcal + camp_food_kcal + RESERVE_FOOD_KCAL
+    totals = {
+        "water_l": round(tot_water + RESERVE_WATER_L, 1),
+        "reserve_water_l": RESERVE_WATER_L,
+        "food_kcal": int(round(food_kcal, -1)),
+        "food_g": int(round(food_kcal / FOOD_KCAL_PER_G, -1)),
+        "reserve_food_kcal": RESERVE_FOOD_KCAL,
+    }
+    if camp_obj:
+        totals["camp_water_l"] = round(CAMP_WATER_L_PER_NIGHT * nights, 1)
+
+    electrolytes = hot or any(x["hours"] >= 4.0 for x in day_out)
+    notes: List[str] = []
+    if bw_assumed:
+        notes.append("profile.md 未填体重，按 %d kg 估算" % DEFAULT_BODY_WEIGHT_KG)
+    if pack_assumed:
+        notes.append("负重按 %s 默认 %.0f kg 估算（--pack-kg 可改）" % (style, pack))
+    if len(day_out) == 1 and max_day_water + RESERVE_WATER_L >= 3.0:
+        notes.append("饮水 ≥3 L（约 3 kg），确认途中能否补水，能补就少背")
+    if len(day_out) > 1:
+        notes.append("多日行程按单日量分段补给，每天出发前按水源位置决定背多少")
+    if camp_obj:
+        notes.append("营地做饭和热饮另需约 %.1f L/晚；营地无水源时要额外背上" % CAMP_WATER_L_PER_NIGHT)
+    if hot:
+        notes.append("参考气温 ≥25°C，每 1 L 水配一份电解质，少量多次喝")
+    elif electrolytes:
+        notes.append("行进 ≥4 h，带电解质片或盐丸，防抽筋")
+    if any_cold:
+        notes.append("低温：至少 0.5 L 装保温杯热水；软水袋吸管易冻，换硬水壶或加保温套")
+    if high_altitude:
+        notes.append("海拔 >3500 m 空气干、呼吸快，饮水已上调 20%")
+
+    return {
+        "body_weight_kg": body,
+        "body_weight_assumed": bw_assumed,
+        "pack_kg": pack,
+        "pack_assumed": pack_assumed,
+        "water_factor": wf,
+        "food_factor": ff,
+        "days": day_out,
+        "camp": camp_obj,
+        "totals": totals,
+        "max_day_water_l": round(max_day_water + RESERVE_WATER_L, 1),
+        "electrolytes": electrolytes,
+        "hot_drink": any_cold,
+        "notes": notes,
+        "model": "暂定经验估算（见 references/supply_guide.md），未计湿度与日晒；行后用 water_factor / food_factor 校准",
+    }
+
+
 def run_route(args: argparse.Namespace) -> Dict[str, Any]:
     date_str = args.date or (datetime.date.today() + datetime.timedelta(days=1)).isoformat()
     start_h, start_m = _parse_hhmm(args.start_time)
@@ -2775,6 +2982,7 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
                 d_buf_min = int(round((datetime.datetime.fromisoformat(d_sunset) - d_finish_dt).total_seconds() / 60.0))
 
             d_gain = sum(max(0.0, sm_eles[k + 1] - sm_eles[k]) for k in range(s_idx, e_idx))
+            d_loss = sum(max(0.0, sm_eles[k] - sm_eles[k + 1]) for k in range(s_idx, e_idx))
             d_max_ele = max(sm_eles[s_idx : e_idx + 1])
             d_dist_km = round((cum_m[e_idx] - cum_m[s_idx]) / 1000.0, 2)
 
@@ -2861,6 +3069,8 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
                 "waypoints": d_wps_out,
                 "precip_timeline": d_timeline,
             }
+            day_record["_supply"] = supply_day_stats(
+                d_wps_out, d_i + 1, d_dur_h, d_dist_km, d_gain, d_loss)
             if d_camp_night is not None:
                 day_record["camp_night"] = d_camp_night
             days_out.append(day_record)
@@ -2912,6 +3122,12 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
         max_day_h = max(d["summary"]["naismith_est_hours"] for d in days_out)
         max_day_km = max(d["summary"]["distance_km"] for d in days_out)
         max_day_gain = max(d["summary"]["elevation_gain_m"] for d in days_out)
+        supply_plan = build_supply_plan(
+            profile, args.style, args.pack_kg,
+            [d.pop("_supply") for d in days_out],
+            nights=len(camp_nights_all),
+            high_altitude=high_altitude,
+        )
         gear_checklist = build_gear_checklist(
             style=args.style,
             party=args.party,
@@ -2925,6 +3141,7 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
             est_hours=max_day_h,
             min_daylight_buffer_min=min(day_bufs) if day_bufs else None,
             required_buffer_min=req_sunset_buf,
+            supply=supply_plan,
         )
         gear_status = reconcile_gear(gear_checklist, load_inventory(args.profile))
 
@@ -2936,6 +3153,7 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
             "past_48h_ground": past_48h,
             "days": days_out,
             "elevation_profile": elevation_profile(cum_m, sm_eles),
+            "supply_plan": supply_plan,
             "gear_checklist": gear_checklist,
             "gear_status": gear_status,
         }
@@ -3099,6 +3317,14 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
         sr_dt = datetime.datetime.fromisoformat(sunrise_str)
         start_before_sr = start_dt < (sr_dt - datetime.timedelta(minutes=15))
 
+    ele_loss = sum(max(0.0, sm_eles[i] - sm_eles[i + 1]) for i in range(len(sm_eles) - 1))
+    supply_plan = build_supply_plan(
+        profile, args.style, args.pack_kg,
+        [supply_day_stats(waypoints_out, 1, cum_hours[-1], cum_m[-1] / 1000.0, ele_gain, ele_loss)],
+        nights=1 if camp_night_obj is not None else 0,
+        high_altitude=high_altitude,
+    )
+
     gear_checklist = build_gear_checklist(
         style=args.style,
         party=args.party,
@@ -3113,6 +3339,7 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
         min_daylight_buffer_min=daylight_buffer_min,
         required_buffer_min=req_sunset_buf,
         start_before_sunrise=start_before_sr,
+        supply=supply_plan,
     )
 
     gear_status = reconcile_gear(gear_checklist, load_inventory(args.profile))
@@ -3126,6 +3353,7 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
         "precip_timeline": precip_timeline,
         "waypoints": waypoints_out,
         "elevation_profile": elevation_profile(cum_m, sm_eles),
+        "supply_plan": supply_plan,
         "gear_checklist": gear_checklist,
         "gear_status": gear_status,
     }
@@ -3209,6 +3437,31 @@ def run_calibrate(args: argparse.Namespace) -> Dict[str, Any]:
         updates["sunset_buffer_min"] = args.sunset_buffer_min
     if args.mud_precip_mm is not None:
         updates["mud_precip_48h_mm"] = args.mud_precip_mm
+    if args.body_weight_kg is not None:
+        if not (25.0 <= args.body_weight_kg <= 200.0):
+            raise RuntimeError("--body-weight-kg must be between 25 and 200.")
+        updates["body_weight_kg"] = args.body_weight_kg
+    alpha_s = max(0.05, min(1.0, args.alpha))
+    supply_cal: Dict[str, Any] = {}
+    for key, direct, planned, used in (
+        ("water_factor", args.water_factor, args.water_planned_l, args.water_used_l),
+        ("food_factor", args.food_factor, args.food_planned_g, args.food_used_g),
+    ):
+        if direct is not None:
+            updates[key] = max(0.5, min(2.0, direct))
+        elif planned is not None and used is not None:
+            if planned <= 0 or used < 0:
+                raise RuntimeError("Planned supply must be > 0 and used supply >= 0.")
+            old = float(profile.get(key) or 1.0)
+            observed = old * used / planned
+            new = max(0.5, min(2.0, (1.0 - alpha_s) * old + alpha_s * observed))
+            updates[key] = new
+            supply_cal[key] = {"previous": old, "observed": round(observed, 2),
+                               "alpha": alpha_s, "recommended": round(new, 2)}
+        elif planned is not None or used is not None:
+            raise RuntimeError("Give both planned and used amounts to calibrate %s." % key)
+    if supply_cal:
+        out["supply_calibration"] = supply_cal
 
     out["proposed_updates"] = updates
     if args.apply:
@@ -3356,7 +3609,7 @@ def run_spot(args: argparse.Namespace) -> Dict[str, Any]:
             segments_out[seg_key] = seg_obj
 
         all_overrides.extend(day_overrides)
-        days_out.append({
+        day_entry: Dict[str, Any] = {
             "date": ds,
             "sunrise": daily_info.get("sunrise"),
             "sunset": daily_info.get("sunset"),
@@ -3365,7 +3618,16 @@ def run_spot(args: argparse.Namespace) -> Dict[str, Any]:
             "safety_override_alerts": day_overrides,
             "segments": segments_out,
             "scenery_info": day_scenery,
-        })
+        }
+        if args.hours is not None:
+            # Each date is an alternative, not a consecutive trip day: one plan per date
+            day_entry["supply_plan"] = build_supply_plan(
+                profile, args.style, args.pack_kg,
+                [supply_day_stats([segments_out["morning"], segments_out["afternoon"]], 1, args.hours)],
+                nights=0,
+                high_altitude=high_altitude,
+            )
+        days_out.append(day_entry)
 
     end_date_str = (start_date + datetime.timedelta(days=days_n - 1)).isoformat()
     meta_obj: Dict[str, Any] = {
@@ -3391,6 +3653,9 @@ def run_spot(args: argparse.Namespace) -> Dict[str, Any]:
         if args.style == "heavy_camp":
             spot_windows.append(d["segments"]["night"])
 
+    spot_supply: Optional[Dict[str, Any]] = None
+    if args.hours is not None:
+        spot_supply = max((d["supply_plan"] for d in days_out), key=lambda s: s["max_day_water_l"])
     gear_checklist = build_gear_checklist(
         style=args.style,
         party=args.party,
@@ -3400,6 +3665,7 @@ def run_spot(args: argparse.Namespace) -> Dict[str, Any]:
         windows=spot_windows,
         camp_nights=[],
         required_buffer_min=int(round(profile["sunset_buffer_min"])) + (30 if args.party == "solo" else 0),
+        supply=spot_supply,
     )
 
     return {
@@ -3449,6 +3715,8 @@ def _add_common_args(sp: argparse.ArgumentParser) -> None:
         help="本地缓存目录（TTL 2 小时）",
     )
     sp.add_argument("--no-cache", action="store_true", help="跳过本地缓存读取")
+    sp.add_argument("--pack-kg", type=float, default=None,
+                    help="本次背包总重 kg（含水食）；省略时按 style 默认 6 / 9 / 15 kg")
     sp.add_argument("--tz", default="auto", help="时区（默认 auto）")
     sp.add_argument("--compact", action="store_true", help="输出单行紧凑 JSON")
 
@@ -3506,6 +3774,8 @@ def build_parser() -> argparse.ArgumentParser:
     ps.add_argument("--elev", type=float, default=None, help="山顶/最高点海拔(m)，省略则用 DEM 兜底")
     ps.add_argument("--days", type=int, default=3, help="对比天数（默认 3）")
     ps.add_argument("--name", default=None, help="山峰或地点名称")
+    ps.add_argument("--hours", type=float, default=None,
+                    help="计划行进小时数；给出时按日期分别估算饮水与路粮（days[].supply_plan）")
     _add_common_args(ps)
 
     # calibrate
@@ -3519,6 +3789,15 @@ def build_parser() -> argparse.ArgumentParser:
     pc.add_argument("--max-gust-ms", type=float, default=None, help="更新个人耐受最大阵风（m/s）")
     pc.add_argument("--sunset-buffer-min", type=float, default=None, help="更新日落安全缓冲（分钟）")
     pc.add_argument("--mud-precip-mm", type=float, default=None, help="更新泥泞雨量红线（mm）")
+    pc.add_argument("--body-weight-kg", type=float, default=None, help="更新体重（kg，用于饮水与路粮估算）")
+    pc.add_argument("--water-factor", type=float, default=None, help="直接设定饮水倍率（0.5–2.0）")
+    pc.add_argument("--food-factor", type=float, default=None, help="直接设定路粮倍率（0.5–2.0）")
+    pc.add_argument("--water-planned-l", type=float, default=None,
+                    help="上次简报估算的饮水量 L（supply_plan.days[].water_l 之和，不含余量）")
+    pc.add_argument("--water-used-l", type=float, default=None, help="实际喝掉的水 L（不含剩下的）")
+    pc.add_argument("--food-planned-g", type=float, default=None,
+                    help="上次简报估算的路粮 g（supply_plan.days[].trail_food_g 之和）")
+    pc.add_argument("--food-used-g", type=float, default=None, help="实际吃掉的路粮 g")
     pc.add_argument("--apply", action="store_true", help="将计算出的更新安全写回 profile.md 顶部 JSON 块")
     _add_common_args(pc)
 

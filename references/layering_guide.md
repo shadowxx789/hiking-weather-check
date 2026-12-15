@@ -56,6 +56,7 @@
 
 | **手套** | 降雪 / 积雪，或阵风 $\ge 8\text{ m/s}$ | 防风/防水手套单列为 `REQUIRED`；库存「暂无」判 ❌，并提示「至少带两副普通手套轮换」 |
 | **急救包** | `ICE_RISK` / `SNOW_COVER` / `FREEZING_PRECIP` | 单列为 `REQUIRED`，最低配置：弹力绷带 + 碘伏棉签 + 止痛药（主要防崴脚）；只有创可贴按「暂无」处理 |
+| **水具 / 净水** | 每条 `route`；`spot` 加 `--hours` 时 | 「水具（单日容量 ≥ X L）」为 `REQUIRED`，X 取 `supply_plan.max_day_water_l`；多日或露营加「净水片/滤水器」`RECOMMENDED`。水量和路粮见 `references/supply_guide.md` |
 
 **判定口径**：`gear_checklist` 每项带 `needs`（库存名称列表），脚本对照 `profile.md` 三态行给出 `status`：全部「有」为 `ok`（✅），任一「暂无」为 `gap`（❌），其余为 `confirm`（⚠️）。
 

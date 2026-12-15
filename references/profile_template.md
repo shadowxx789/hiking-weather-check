@@ -9,7 +9,10 @@
   "sunset_buffer_min": 60,
   "min_comfort_apparent_c": -5.0,
   "max_gust_ms": 12.0,
-  "mud_precip_48h_mm": 15.0
+  "mud_precip_48h_mm": 15.0,
+  "body_weight_kg": null,
+  "water_factor": 1.0,
+  "food_factor": 1.0
 }
 ```
 
@@ -20,6 +23,8 @@
 - `min_comfort_apparent_c`：个人舒适体感温度下限（°C）。低于此值会触发 `COLD_BELOW_COMFORT`（不能放宽超过硬安全红线）。
 - `max_gust_ms`：个人耐受最大阵风（m/s，默认 `12.0` ≈ 6 级风）。不能放宽超过硬安全红线。
 - `mud_precip_48h_mm`：过去 48 小时累计降水达到该毫米数即触发 `MUD_RISK` 泥泞提醒（默认 `15.0`）。
+- `body_weight_kg`：体重（kg），用于估算饮水和食物。`null` 时按 70 kg 估算，报告会注明。可用 `calibrate --body-weight-kg 68 --apply` 写入。
+- `water_factor` / `food_factor`：个人饮水、路粮倍率（默认 `1.0`，范围 0.5–2.0）。行后用实际喝掉的水、吃掉的路粮校准，见 `references/supply_guide.md`。
 
 ## 出行偏好与一票否决项
 
@@ -56,6 +61,8 @@
 - 墨镜：未写
 - 防风镜：未写
 - 保温杯：未写
+- 水具：未写（写总容量，例：1 L 硬水壶 + 1.5 L 水袋）
+- 净水：未写（例：净水片 / 滤水器；多日行程用）
 
 ### 技术与防滑装备
 - 冰爪：未写（例：简易 / 10–12 齿）

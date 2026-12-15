@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-**An Agent Skill for hiking weather risk and gear checks.** Give your AI agent a GPX track (or a peak) and a date. It pulls four Open-Meteo forecast models and returns a `GO / CAUTION / NO-GO` verdict, hour-by-hour precipitation, a latest turnaround time and a gear check against your own inventory, rendered as a phone-friendly or A4 PDF brief.
+**An Agent Skill for hiking weather risk and gear checks.** Give your AI agent a GPX track (or a peak) and a date. It pulls four Open-Meteo forecast models and returns a `GO / CAUTION / NO-GO` verdict, hour-by-hour precipitation, a latest turnaround time, water and food amounts sized to your body weight, and a gear check against your own inventory, rendered as a phone-friendly or A4 PDF brief.
 
 Works with Claude Code, Codex, Cursor and other agents that support the [Agent Skills](https://agentskills.io) standard.
 
@@ -29,8 +29,8 @@ The agent clones the repo, runs the self-checks and checks your environment. The
 1. Send the agent a GPX track (or a peak name + elevation) and the trip date. If you leave out the date, the agent asks for it instead of guessing.
 2. The agent runs `scripts/analyze_route.py`, which fetches the four models and computes everything the verdict depends on.
 3. Before rendering, the agent asks which layout you want: **mobile**, **A4 print**, or both. Your choice is reused for the rest of the conversation and can be saved in `profile.md`.
-4. You get a three-line summary in chat (verdict, latest turnaround, one line on precipitation) plus the PDF.
-5. After the hike, send the agent your recorded track or actual time and it recalibrates your personal pace.
+4. You get a four-line summary in chat (verdict, latest turnaround, one line on precipitation, how much water and food to carry) plus the PDF.
+5. After the hike, send the agent your recorded track or actual time, and how much you actually drank and ate. It recalibrates your pace and your water / food factors.
 
 ---
 
@@ -43,20 +43,22 @@ The agent clones the repo, runs the self-checks and checks your environment. The
 5. **Hard safety alerts can't be overridden.** Personal settings can only tighten thresholds. They can't silence fatal-level alerts: thunderstorms, extreme gusts, severe wet-cold hypothermia, visibility < 200 m, flash-flood rainfall, extreme camp nights. For fields only two models provide (visibility, CAPE, freezing level), a single model crossing the line becomes a yellow warning that names the model; it takes two models to trigger a red alert.
 6. **Snow cover slows the ETA.** Pace is slowed in tiers based on snowfall in the 48 h before the trip, and the latest turnaround is recalculated. `--no-snow-pace` turns this off.
 7. **Gear checked against what you actually own.** Each item in `profile.md` is marked 有 (have) / 暂无 (don't have) / 未写 (not recorded), and the script turns that into ✅ / ⚠️ / ❌. If a required item is "don't have", the verdict is capped at `CAUTION`. On snowy or windy days, gloves and the first-aid kit are listed on their own.
-8. **Multi-day trips and post-hike calibration.** Multi-day routes are split by `--camps` > GPX `<wpt>` camp markers > `--max-day-hours`, and each camp night (20:00–07:00) is evaluated separately. A recorded track recalibrates `pace_factor` with exponential smoothing.
+8. **Water and food sized to you and the route.** Body weight + pack, distance, gain and loss, hours on the move and temperature give litres of water and grams of trail food (per day on multi-day trips, plus camp water and meals), with reminders for electrolytes, a hot-water flask and refilling on the way. Bottle / bladder capacity is checked as the "水具" gear item. Without a body weight in `profile.md`, 70 kg is assumed and the brief says so.
+9. **Multi-day trips and post-hike calibration.** Multi-day routes are split by `--camps` > GPX `<wpt>` camp markers > `--max-day-hours`, and each camp night (20:00–07:00) is evaluated separately. A recorded track recalibrates `pace_factor` with exponential smoothing.
 
 ---
 
 ## The brief
 
-Both the PDF and the Markdown fallback use these six sections (wind always in `m/s`):
+Both the PDF and the Markdown fallback use these seven sections (wind always in `m/s`):
 
 1. **Verdict and key numbers.** `GO` / `CAUTION` / `NO-GO`, a one-line conclusion and up to three reasons; distance/gain, ETA at the finish, latest turnaround, daylight margin. The number that drives the verdict is highlighted. Hard safety alerts go on the very first line.
 2. **Precipitation.** An hourly per-model table (dry stretches collapsed into one row), an "n of 4 models" summary, freezing-precipitation warnings and any single-model notes.
 3. **Waypoints.** Arrival time, worst feels-like temperature, worst gust and ground condition at each node, with an elevation profile marking the turnaround line and icy nodes.
 4. **Risks and time limits.** The hardest section, ground conditions in the 48 h before (marked as forecast or observed), the snow pace adjustment and periods where models disagree.
-5. **Gear check.** Sorted ❌ → ⚠️ → ✅, with a workaround for each gap.
-6. **Layering.** When to switch between the moving layer, the ridge wind layer and the static warm layer.
+5. **Supplies.** Total water (including a 0.5 L reserve) and grams of trail food, a per-day table and camp amounts on multi-day trips, and the body weight and pack weight used.
+6. **Gear check.** Sorted ❌ → ⚠️ → ✅, with a workaround for each gap.
+7. **Layering.** When to switch between the moving layer, the ridge wind layer and the static warm layer.
 
 ### Layout presets
 
@@ -73,13 +75,14 @@ Both the PDF and the Markdown fallback use these six sections (wind always in `m
 ```text
 hiking-weather-check/
 ├── INSTALL.md                    # Install and update steps for agents
-├── SKILL.md                      # Entry point: workflow, coordinate questions, brief and PDF layout rules
+├── SKILL.md                      # Entry point: workflow, coordinate questions, seven-section brief and PDF layout rules
 ├── scripts/
 │   ├── analyze_route.py          # Deterministic engine (Python 3.9+ stdlib; route / spot / calibrate)
 │   └── render_report.py          # Analysis JSON + brief → PDF, mobile / A4 presets (needs local Chrome/Chromium)
 └── references/
     ├── risk_matrix.md            # Traffic-light rules, hard alerts, single-model rule, snow pace, scenario factors
     ├── layering_guide.md         # Layering strategy and gear-check rules
+    ├── supply_guide.md           # Water and food formulas, coefficients and post-hike calibration
     ├── profile_template.md       # Personal profile template (three-state gear list)
     ├── open-meteo-api.md         # Open-Meteo multi-model API notes and pitfalls
     └── gpx-coordinates.md        # DEM-based GPX datum check and GCJ-02 correction
@@ -89,7 +92,7 @@ Your private data (shared by every agent, never overwritten by skill updates):
 
 ```text
 ~/.config/hiking-weather-check/
-├── profile.md                    # Hard parameters in a top JSON block + preferences and gear list in Markdown
+├── profile.md                    # Hard parameters (incl. body weight, supply factors) in a top JSON block + preferences and gear list in Markdown
 ├── reports/                      # PDF briefs: <date>_<route>_手机版.pdf (mobile) / _A4.pdf
 └── cache/
     ├── forecast/                 # Forecast responses by grid + date + models (TTL 2 h)
@@ -121,13 +124,13 @@ python3 scripts/analyze_route.py route /path/to/track.gpx \
 
 # Multi-day, heavy pack (camp split priority: --camps km or <wpt> name > GPX <wpt> camp markers > --max-day-hours)
 python3 scripts/analyze_route.py route /path/to/multi_day.gpx \
-  --date 2026-12-19 --style heavy_camp --party solo --camps 10.5,22.0
+  --date 2026-12-19 --style heavy_camp --party solo --camps 10.5,22.0 --pack-kg 14
 ```
 
 - Tracks are read as WGS-84 and checked against Open-Meteo's `/v1/elevation` DEM. If the track looks like GCJ-02 (the offset datum used by Chinese map apps), it is **not corrected automatically**: the agent first asks where the track came from, then whether to correct it, and only then reruns with `--coord gcj02`. The original file is never modified.
 - Tracks without `<ele>` get elevations from the DEM and are marked `ele_source: "dem_fallback"`.
 - If the GPX timestamps differ from your personal-pace estimate by more than 30%, the output sets `gpx_time_suspect`. Planned tracks exported from route-sharing apps often carry fake times.
-- Common flags: `--style day_light|multi_hut|heavy_camp`, `--party solo|group|beginner`, `--pace` (override the pace factor), `--no-snow-pace` (disable snow slowdown), `--use-gpx-time`.
+- Common flags: `--style day_light|multi_hut|heavy_camp`, `--party solo|group|beginner`, `--pace` (override the pace factor), `--no-snow-pace` (disable snow slowdown), `--use-gpx-time`, `--pack-kg` (total pack weight for the supply estimate; defaults 6 / 9 / 15 kg).
 
 Main fields in the `route` output:
 
@@ -139,6 +142,7 @@ Main fields in the `route` output:
 | `past_48h_ground` | Precipitation, snowfall, minimum temperature and surface flags for the 48 h before; `is_forecast` means it's mostly forecast |
 | `precip_timeline` | Hourly per-model precipitation from 06:00 to sunset on the trip day, with position, phase and a summary sentence |
 | `waypoints` | Arrival time, median / worst case and risk flags per node; `precip_window_mm` is the total for arrival ±1 h |
+| `supply_plan` | Water and food: per-day energy, litres, grams of trail food, camp amounts, totals with reserves, the basis used and reminders |
 | `gear_checklist` / `gear_status` | Gear list, status against your inventory, and the verdict cap caused by required gaps |
 
 ### 2. Single point, compare days (`spot` mode)
@@ -146,8 +150,10 @@ Main fields in the `route` output:
 ```bash
 python3 scripts/analyze_route.py spot \
   --lat 30.1328 --lon 118.1637 --elev 1864 \
-  --date 2026-12-16 --days 3 --name 黄山
+  --date 2026-12-16 --days 3 --name 黄山 --hours 7
 ```
+
+`--hours` is optional. With planned hours on the move, each date gets its own `supply_plan`.
 
 Excerpt from a real run (fetched 2026-12-14 for Huangshan at 1864 m, 12-16 to 12-18, four models). Visibility below 200 m came from GFS alone, so it appears in `single_model_alerts` instead of the red alerts. Strings are shown as the script prints them, in Chinese:
 
@@ -212,7 +218,7 @@ python3 scripts/render_report.py /tmp/analysis.json --brief /tmp/brief.json --na
 ```
 
 - `--preset` is `mobile` (default), `a4` or `both`; `--out-dir` changes the output folder; `--chrome` or the `CHROME_PATH` environment variable sets the browser path.
-- The brief is a short JSON the agent writes (verdict, one-line conclusion, reasons, risks, gear, layering). Fields and length limits are documented at the top of `scripts/render_report.py`. Without `--brief`, only the data sections are rendered and gear is listed by the script's own status.
+- The brief is a short JSON the agent writes (verdict, one-line conclusion, reasons, risks, supply advice, gear, layering). Fields and length limits are documented at the top of `scripts/render_report.py`. Without `--brief`, only the data sections are rendered and gear is listed by the script's own status.
 - Fields over the length limit are cut and listed in `warnings` in the returned JSON. The A4 preset returns a `warning` if it runs past 2 pages.
 - Without Chrome/Chromium, or if conversion fails, the exit code is 3. The HTML is still written and the agent sends a Markdown brief instead.
 
@@ -224,6 +230,10 @@ python3 scripts/analyze_route.py calibrate --init
 
 # Recalculate pace_factor from a recorded track (only the top JSON block changes; your gear list is kept)
 python3 scripts/analyze_route.py calibrate --gpx /path/to/actual.gpx --apply
+
+# Save body weight; smooth water_factor / food_factor from what you actually drank and ate
+python3 scripts/analyze_route.py calibrate --body-weight-kg 68 \
+  --water-planned-l 2.7 --water-used-l 3.2 --food-planned-g 470 --food-used-g 350 --apply
 ```
 
 ---
@@ -249,6 +259,7 @@ The skill follows the Agent Skills open standard (`agentskills.io`), uses only t
 - Model grids are coarse (ECMWF about 9 km, GFS about 13 km), so valley eddies, lee vortices and other terrain effects aren't captured. In `spot` mode, give the measured summit elevation whenever you can.
 - The snow pace tiers (5–10 cm ×1.1, 10–20 cm ×1.25, ≥20 cm ×1.4) are provisional and haven't been calibrated against recorded snow hikes yet. The agent asks whether you accept them the first time they apply.
 - "GFS often reports low visibility on wet days" is an observation from a few runs, not checked against observations. The single-model rule is based on the fact that only two models report those fields, not on this observation.
+- The water and food coefficients are provisional rules of thumb. They ignore humidity and sun exposure and aren't calibrated to you until you report actual consumption after a hike.
 - PDF output needs a local Chrome/Chromium; without one you get a Markdown brief.
 - Data: [Open-Meteo](https://open-meteo.com/) (CC-BY 4.0, no key; follow their daily limits for non-commercial use).
 - This is decision support only. **It does not replace official weather warnings (typhoon, rainstorm, lightning and wind warnings take priority over this tool), a professional guide, or what you see on the ground.**
