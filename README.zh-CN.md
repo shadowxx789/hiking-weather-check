@@ -44,8 +44,9 @@ Agent 会自己完成克隆、自检和环境检查，具体步骤写在 [`INSTA
 8. **装备对照你的真实库存**：`profile.md` 里每件装备标「有 / 暂无 / 未写」，脚本据此给出 ✅ / ⚠️ / ❌。必带项是「暂无」时，裁决最高只能是 `CAUTION`。积雪或大风天会把手套、急救包单独列出。
 9. **补给按体重和线路估算**：按体重 + 负重、距离、爬升下降、行进时长、气温、湿度（热指数）和日照，算出要带多少水、多少克路粮（多日逐日列出，另算营地用水和正餐），并提示电解质、保温杯热水和途中补水。水壶/水袋总容量作为「水具」进入装备核查。所有用量都是按你本人体重算的每人用量；结伴时附「每重 / 轻 10 kg 增减多少」，同伴按自己体重换算。`profile.md` 没填体重时按 70 kg 估算并注明。
 10. **途中补水、进食时间与余量**：GPX `<wpt>` 名称含「水源、取水、泉、溪、山庄、小卖部、补给」的点作为补水点，简报写「出发带 X L，在 km Y 补到 Z L」。从航点名推测的水源标「未确认」，水具容量仍按全天准备；用户用 `--water-sources` 确认过的水源，水具只需装下最长的一段。路粮按节点 ETA 每 1–1.5 h 排一次。独行、日落余量不足、积雪减速各让备用水加 0.25 L、应急粮加 200 kcal。`profile.md` 写了「易出汗」且 `water_factor` 还没校准时，饮水按 ×1.2 起算。
-11. **出行报备卡**：`trip_card` 给出线路、起点坐标、出发时间、最晚折返、预计下山和报警时间（预计下山 + 2 h，`--alert-buffer-h` 可改），是一段能直接转发的纯文本。独行必给，结伴可选。国内写 110 / 119 / 120，国外由 Agent 补当地电话。
-12. **多日营地拆分与行后自校准**：按 `--camps` > GPX `<wpt>` 营地标记 > `--max-day-hours` 的优先级拆分多日行程，逐夜评估 20:00–07:00 营地气象；可用实测轨迹平滑校准 `pace_factor`。
+11. **回程交通与海拔**：`--latest-finish 16:30`（末班车、约好的接驳）和日落各算一遍，取「最晚到达时间」更早的那个倒推最晚折返，简报把「日落余量」换成「回程余量」。最高点在 2500–3500 m 的线路加高反、睡眠海拔和防晒提醒，装备加防晒项；配速和阈值暂不修正。3500 m 以上照旧按已有系数修正。
+12. **出行报备卡**：`trip_card` 给出线路、起点坐标、出发时间、最晚折返、预计下山和报警时间（预计下山 + 2 h，`--alert-buffer-h` 可改），是一段能直接转发的纯文本。独行必给，结伴可选。国内写 110 / 119 / 120，国外由 Agent 补当地电话。
+13. **多日营地拆分与行后自校准**：按 `--camps` > GPX `<wpt>` 营地标记 > `--max-day-hours` 的优先级拆分多日行程，逐夜评估 20:00–07:00 营地气象；可用实测轨迹平滑校准 `pace_factor`。
 
 ---
 
@@ -84,7 +85,10 @@ hiking-weather-check/
 │   ├── test_supply.py            # 补给估算与补给校准的离线单元测试
 │   ├── test_render.py            # 报告渲染辅助函数的离线单元测试
 │   ├── test_heat.py              # 热指数、高温标签、湿度日晒补给与防晒装备的离线测试
-│   └── test_phase3.py            # 报备卡、补水计划、余量、进食时间与出汗体质的离线测试
+│   ├── test_phase3.py            # 报备卡、补水计划、余量、进食时间与出汗体质的离线测试
+│   ├── test_phase4.py            # 2500–3500 m 海拔档与回程截止的离线测试
+│   ├── test_fixtures.py          # 用缓存的真实预报跑 route / spot 全流程（不联网）
+│   └── fixtures/                 # test_fixtures.py 用的 Open-Meteo 响应（gzip）
 └── references/
     ├── risk_matrix.md            # 红绿灯标准、硬安全红线、单模型规则、积雪配速与场景修正系数
     ├── layering_guide.md         # 分层穿衣策略与装备核查口径
@@ -137,7 +141,7 @@ python3 scripts/analyze_route.py route /path/to/multi_day.gpx \
 - GPX 缺 `<ele>` 时自动用 DEM 补全海拔，并标注 `ele_source: "dem_fallback"`。
 - GPX 自带时间与按个人配速的估算相差超过 30% 时，标注 `gpx_time_suspect`。两步路等平台的计划轨迹常带假时间。
 - GPX 文件头 `<extensions>` 自带 `ElevationGain` / `Distance` / `TimeUsed`（两步路 GPSBabel 导出）时，读入 `meta.gpx_extensions`，报告关键数下方并列一行「轨迹自带 vs 脚本自算」。脚本爬升按 70 m 距离窗口平滑，和两步路自带值可差 3–4%；以自算值为准，文件值不参与裁决。
-- 常用参数：`--style day_light|multi_hut|heavy_camp`、`--party solo|group|beginner`、`--pace`（临时覆盖配速系数）、`--no-snow-pace`（关闭积雪减速）、`--use-gpx-time`、`--pack-kg`（本次背包总重，用于补给估算；默认 6 / 9 / 15 kg）、`--name`（报备卡上的线路名，默认取 GPX 内的轨迹名）、`--water-sources 8.5,柿子林`（用户确认的途中水源，里程 km 或 `<wpt>` 名称）、`--alert-buffer-h 2`（报备卡报警缓冲小时）。
+- 常用参数：`--style day_light|multi_hut|heavy_camp`、`--party solo|group|beginner`、`--pace`（临时覆盖配速系数）、`--no-snow-pace`（关闭积雪减速）、`--use-gpx-time`、`--pack-kg`（本次背包总重，用于补给估算；默认 6 / 9 / 15 kg）、`--name`（报备卡上的线路名，默认取 GPX 内的轨迹名）、`--water-sources 8.5,柿子林`（用户确认的途中水源，里程 km 或 `<wpt>` 名称）、`--alert-buffer-h 2`（报备卡报警缓冲小时）、`--latest-finish 16:30`（回程交通截止）。
 
 `route` 输出里的主要字段：
 
@@ -153,6 +157,8 @@ python3 scripts/analyze_route.py route /path/to/multi_day.gpx \
 | `supply_plan.refill` | 途中水源（`sources`，各带 `confirmed`）、逐日出发带水量与补水量、需要的水具容量（`capacity_l`），`text` 是现成的一句话；没有水源时为 `null` |
 | `supply_plan.eat_schedule` | 进食时间点：时间、km、地点（落在关键节点时 `at_node` 为真）、kcal 和克数 |
 | `supply_plan.reserve_reasons` | 余量上调的原因（独行 / 日落余量不足 / 积雪减速） |
+| `route_summary.finish_deadline` | 起作用的下山截止（`source`：`sunset` 日落或 `latest_finish` 回程），`arrive_by`、余量，以及两者各自的 `checks` |
+| `route_summary.altitude` / `meta.altitude` | 海拔档（`<2500` / `2500-3500` / `>3500`）和提醒句 |
 | `trip_card` | 给留守人的报备卡：`required`（独行为真）、`alert_at`、`rescue_numbers`，完整纯文本在 `text` |
 | `gear_checklist` / `gear_status` | 装备清单、对照库存的状态，以及必带缺口导致的裁决上限 |
 | `meta.gpx_extensions` | GPX 文件自带的 `elevation_gain_m`（m）、`distance_m`（m）、`time_used_h`（h），读不到为 `null`，三项全无时 `present: false`；只作对照 |
@@ -251,7 +257,7 @@ python3 scripts/analyze_route.py calibrate --body-weight-kg 68 \
 
 计划量取自 `reports/<日期>_<线路名>.analysis.json` 里的 `supply_plan.planned_for_calibrate`。
 
-离线单元测试（补给、校准、高温、渲染、报备卡与补水）：`python3 -m unittest discover tests`。
+离线测试（补给、校准、高温、渲染、报备卡、补水、海拔、回程截止，以及用缓存预报跑的全流程）：`python3 -m unittest discover tests`。
 
 ---
 
@@ -278,6 +284,7 @@ python3 scripts/analyze_route.py calibrate --body-weight-kg 68 \
 - 「GFS 在降水天常报偏低能见度」目前只是几次实测的观察，没有用实况数据核对过。单模型降级规则是按「样本只有两家」设计的，不依赖这个判断。
 - 饮水与路粮系数是暂定经验值（含湿度/热指数和日晒系数），没有用个人实测校准。行后用实际消耗校准 `water_factor` / `food_factor`。
 - 高温阈值（热指数 32 / 41 / 54°C）取自 NWS 热指数分档，没有用徒步实测核对；紫外线指数只有 GFS 一家给值。
+- 2500–3500 m 只加提醒，配速和风、冷阈值没有按海拔修正；回程截止要求提前 30 min 到达是暂定值。
 - PDF 渲染依赖本机 Chrome/Chromium；没有时只能拿到 Markdown 简报。
 - 数据来源：[Open-Meteo](https://open-meteo.com/)（CC-BY 4.0，免 key，非商业用途请遵守其日额度条款）。
 - 本工具仅作决策辅助，**不替代当地气象台官方预警（台风/暴雨/雷电/大风预警压过本地计算）、专业向导与实地观察**。

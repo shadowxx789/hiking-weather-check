@@ -206,13 +206,22 @@ def kpis(r: Dict[str, Any], b: Dict[str, Any]) -> str:
     sp = S.get("snow_pace") or {}
     buf = S.get("daylight_buffer_min")
     req = S.get("required_buffer_min")
+    fd = S.get("finish_deadline") or {}
+    if fd.get("source") == "latest_finish":
+        # The last bus (etc.) is tighter than sunset: show that margin instead
+        last_cell = ("daylight_buffer_min", "回程余量", "%s min" % fd.get("buffer_min"),
+                     "截止 %s · 要求 ≥ %s" % (fd.get("time"), fd.get("required_buffer_min")))
+        buf, req = fd.get("buffer_min"), fd.get("required_buffer_min")
+    else:
+        last_cell = ("daylight_buffer_min", "日落余量", "%s min" % buf,
+                     "日落 %s · 要求 ≥ %s" % ((S.get("sunset") or "")[11:], req))
     cells = [
         ("distance", "距离 / 爬升", "%s km" % S.get("distance_km"), "爬升 %s m" % S.get("elevation_gain_m")),
         ("eta_finish", "预计到终点", (S.get("eta_finish") or "")[11:],
          "%s h%s" % (S.get("naismith_est_hours"), "，含积雪 ×%s" % sp["multiplier"] if sp.get("applied") else "")),
         ("latest_turnaround", "最晚折返", pnr.get("latest_turnaround", "—"),
          "km %s 处" % pnr["km"] if pnr.get("km") is not None else ""),
-        ("daylight_buffer_min", "日落余量", "%s min" % buf, "日落 %s · 要求 ≥ %s" % ((S.get("sunset") or "")[11:], req)),
+        last_cell,
     ]
     key = b.get("key_metric")
     if not key and buf is not None and req is not None and buf < req:

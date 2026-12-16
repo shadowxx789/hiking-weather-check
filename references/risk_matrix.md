@@ -92,6 +92,7 @@
 | **路线拓扑** (`topology`) | `out_and_back` | — | 以最高点作为折返参考 |
 | | `loop` / `traverse` | — | 标记约 60% 里程处为折返临界点（PNR）；后半程模型分歧加严 |
 | **海拔层级** (`high_altitude`) | $\le 3500\text{ m}$ | $\times 1.00$ | `< 2000 m` 附 `850hPa`；`2000–3500 m` 附 `700hPa` |
+| | $2500\text{–}3500\text{ m}$ | $\times 1.00$ | 只加提醒（`route_summary.altitude` / `meta.altitude`）：高反症状与下撤条件、营地睡眠海拔、紫外线；装备加「防晒霜 + 墨镜 + 唇膏」（推荐）。配速、阵风 / 低温阈值、饮水**不修正**（暂定，待讨论） |
 | | $> 3500\text{ m}$ | $\times [1.15 + 0.1 \times \frac{H-3500}{500}]$ | 附 `700hPa` + `600hPa`；阵风预警收紧 $2.0\text{ m/s}$、硬红线 $17.2\text{ m/s}$；低温预警收紧 $+3^\circ\text{C}$、硬红线 $-12^\circ\text{C}$ |
 
 ---

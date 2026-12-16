@@ -152,6 +152,11 @@ WATER_SRC_MAX_DIST_M = 300.0   # GPX <wpt> water source must be this close to th
 WATER_SRC_END_MARGIN_KM = 0.3  # sources this close to a day's start / end are not refills
 ALERT_BUFFER_H = 2.0           # trip card: alarm time = ETA + this buffer
 
+# Phase 4 (provisional)
+TRANSPORT_BUFFER_MIN = 30      # --latest-finish (last bus etc.): arrive at least this early
+AMS_WATCH_ELE_M = 2500.0       # altitude sickness can start here; reminders only, no pace / threshold change
+HIGH_ALT_ELE_M = 3500.0        # existing > 3500 m tier (pace, wind / cold thresholds, water)
+
 DEFAULT_CONFIG_DIR = os.path.expanduser("~/.config/hiking-weather-check")
 CACHE_TTL_SEC = 7200       # 2 hours for forecast cache
 DEM_CACHE_TTL_SEC = 86400  # 24 hours for static DEM elevation cache
@@ -1081,7 +1086,7 @@ def _point_cache_key(
     glat = round(lat / 0.05) * 0.05
     glon = round(lon / 0.05) * 0.05
     gele = int(round(ele_m / 50.0) * 50)
-    today_s = datetime.date.today().isoformat()
+    today_s = _today().isoformat()
     vhash = hashlib.sha256(",".join(BASE_HOURLY_VARS).encode("utf-8")).hexdigest()[:6]
     return "fc:%s:%s:%.2f:%.2f:%d:d%d:%s:%s:%s" % (
         today_s,
@@ -1306,8 +1311,27 @@ def compute_past_48h(
     }
 
 
+def _fixed_now() -> Optional[datetime.datetime]:
+    """HWC_NOW=YYYY-MM-DDTHH:MM pins "now" (local wall clock) for offline fixture tests."""
+    v = os.environ.get("HWC_NOW")
+    if not v:
+        return None
+    try:
+        return datetime.datetime.fromisoformat(v)
+    except ValueError:
+        raise RuntimeError("Invalid HWC_NOW (expected YYYY-MM-DDTHH:MM): %s" % v)
+
+
+def _today() -> datetime.date:
+    fixed = _fixed_now()
+    return fixed.date() if fixed else datetime.date.today()
+
+
 def _payload_now(payload: Dict[str, Any]) -> datetime.datetime:
     """Current wall-clock time in the payload's timezone (naive, matches hourly.time)."""
+    fixed = _fixed_now()
+    if fixed:
+        return fixed
     offset = payload.get("utc_offset_seconds")
     utc_now = datetime.datetime.utcnow()
     if isinstance(offset, (int, float)):
@@ -2386,7 +2410,7 @@ def validate_forecast_dates(start_date_str: str, num_days: int = 1) -> Tuple[dat
     except ValueError:
         raise RuntimeError("Invalid --date format (expected YYYY-MM-DD): %s" % start_date_str)
 
-    today = datetime.date.today()
+    today = _today()
     end_d = start_d + datetime.timedelta(days=num_days - 1)
     max_allowed = today + datetime.timedelta(days=MAX_FORECAST_AHEAD_DAYS)
     min_allowed = today - datetime.timedelta(days=2)
@@ -2724,6 +2748,18 @@ def build_gear_checklist(
                 ["净水"],
             )
 
+    # 6a. 2500-3500 m (phase 4): sun reminder; merged into the sun item when that already exists
+    if AMS_WATCH_ELE_M <= max_ele_m <= HIGH_ALT_ELE_M:
+        sun_item = next((x for x in items if "防晒霜" in (x.get("needs") or [])), None)
+        why = "最高海拔 %.0f m（≥2500 m），紫外线强，雪面反射更强" % max_ele_m
+        if sun_item:
+            sun_item["reason"] += "；" + why
+            if "墨镜" not in sun_item["needs"]:
+                sun_item["needs"].append("墨镜")
+                sun_item["item"] += " + 墨镜"
+        else:
+            add("防晒霜 + 墨镜 + 唇膏", "clothing", "RECOMMENDED", why, ["防晒霜", "墨镜"])
+
     # 6. High altitude (> 3500 m)
     if high_altitude:
         add(
@@ -2892,6 +2928,77 @@ def _snow_pace_record(past_48h: Dict[str, Any], enabled: bool) -> Dict[str, Any]
 
 
 # --------------------------------------------------------------------------- #
+# Altitude band and finish deadline (phase 4)
+# --------------------------------------------------------------------------- #
+def altitude_info(max_ele_m: float, sleep_ele_m: Optional[float] = None) -> Dict[str, Any]:
+    """
+    Altitude band for reminders. "2500-3500" adds altitude-sickness and sun reminders only:
+    pace, wind / cold thresholds and water stay as below 2500 m (not calibrated, to be
+    discussed). "> 3500" keeps the existing high-altitude corrections.
+      sleep_ele_m: highest camp on multi-day / heavy_camp trips (sleeping altitude matters most)
+    """
+    if max_ele_m > HIGH_ALT_ELE_M:
+        band = ">3500"
+    elif max_ele_m >= AMS_WATCH_ELE_M:
+        band = "2500-3500"
+    else:
+        band = "<2500"
+    out: Dict[str, Any] = {"band": band, "max_ele_m": int(round(max_ele_m)), "reminders": []}
+    if sleep_ele_m is not None:
+        out["sleep_ele_m"] = int(round(sleep_ele_m))
+    if band == "<2500":
+        return out
+    r = out["reminders"]
+    r.append("最高 %d m，2500 m 以上可能出现高原反应（头痛、恶心、乏力、失眠）" % round(max_ele_m))
+    r.append("头痛加重、呕吐、走路不稳或气喘到说不出话时停止上升，立刻下撤；不要靠止痛药硬撑")
+    if sleep_ele_m is not None and sleep_ele_m >= AMS_WATCH_ELE_M:
+        r.append("营地海拔 %d m，夜里高反更明显；从平原直接住到 2500 m 以上的第一晚最难受" % round(sleep_ele_m))
+    r.append("海拔每升 1000 m 紫外线约强 10%，雪面反射再加倍：防晒霜、墨镜、唇膏")
+    if band == "2500-3500":
+        out["not_adjusted"] = "配速、阵风 / 低温阈值、饮水未按海拔修正（暂定，待讨论）"
+    return out
+
+
+def resolve_finish_deadline(
+    day: datetime.date,
+    sunset_str: Optional[str],
+    latest_finish: Optional[str],
+    finish_dt: datetime.datetime,
+    sunset_buffer_min: int,
+) -> Optional[Dict[str, Any]]:
+    """
+    The deadline at the finish: sunset (needs sunset_buffer_min) or --latest-finish such as the
+    last bus (needs TRANSPORT_BUFFER_MIN). The binding one is whichever leaves the earlier
+    "arrive by" time (deadline minus its buffer); the latest turnaround is computed from it.
+    """
+    cands: List[Tuple[str, datetime.datetime, int]] = []
+    if sunset_str:
+        cands.append(("sunset", datetime.datetime.fromisoformat(sunset_str), sunset_buffer_min))
+    if latest_finish:
+        h, m = _parse_hhmm(latest_finish)
+        cands.append(("latest_finish", datetime.datetime(day.year, day.month, day.day, h, m), TRANSPORT_BUFFER_MIN))
+    if not cands:
+        return None
+    checks = []
+    for src, dl, req in cands:
+        buf = int(round((dl - finish_dt).total_seconds() / 60.0))
+        checks.append({
+            "source": src,
+            "time": dl.strftime("%H:%M"),
+            "arrive_by": (dl - datetime.timedelta(minutes=req)).strftime("%H:%M"),
+            "buffer_min": buf,
+            "required_buffer_min": req,
+            "short": buf < req,
+        })
+    k = min(range(len(cands)), key=lambda i: cands[i][1] - datetime.timedelta(minutes=cands[i][2]))
+    out: Dict[str, Any] = dict(checks[k])
+    out["checks"] = checks
+    out["sunset"] = sunset_str[11:16] if sunset_str else None
+    out["latest_finish"] = latest_finish
+    return out
+
+
+# --------------------------------------------------------------------------- #
 # Supply plan (water / food), see references/supply_guide.md
 # --------------------------------------------------------------------------- #
 def _water_temp_factor(temp_c: Optional[float]) -> float:
@@ -2943,12 +3050,16 @@ def resolve_water_factor(profile: Dict[str, Any], sweat_type: Optional[str]) -> 
 
 
 def reserve_reasons_for(party: str, daylight_buffer_min: Optional[int], required_buffer_min: Optional[int],
-                        snow_pace_applied: bool) -> List[str]:
-    """Risk triggers that raise the water / emergency-food reserve (one step each)."""
+                        snow_pace_applied: bool, finish_deadline: Optional[Dict[str, Any]] = None) -> List[str]:
+    """Risk triggers that raise the water / emergency-food reserve (one step each).
+    With finish_deadline (phase 4) its binding check is used: 日落余量不足 or 回程余量不足."""
     out: List[str] = []
     if party == "solo":
         out.append("独行")
-    if daylight_buffer_min is not None and required_buffer_min is not None and daylight_buffer_min < required_buffer_min:
+    if finish_deadline:
+        if finish_deadline.get("short"):
+            out.append("回程余量不足" if finish_deadline.get("source") == "latest_finish" else "日落余量不足")
+    elif daylight_buffer_min is not None and required_buffer_min is not None and daylight_buffer_min < required_buffer_min:
         out.append("日落余量不足")
     if snow_pace_applied:
         out.append("积雪减速")
@@ -3436,6 +3547,7 @@ def build_trip_card(
     buffer_h: float = ALERT_BUFFER_H,
     turnaround: Optional[Dict[str, Any]] = None,
     day_plan: Optional[List[Dict[str, str]]] = None,
+    latest_finish: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Plain-text trip card for the person staying behind. The alarm time is the planned finish
@@ -3462,6 +3574,8 @@ def build_trip_card(
         for d in day_plan:
             lines.append("Day %s：预计 %s 到%s" % (d["day"], d["eta"], d["end"]))
     lines.append("预计下山：%s（%s）" % (_fmt_clock(finish_dt, d0), end_label))
+    if latest_finish:
+        lines.append("回程截止：%s（末班车等）" % latest_finish)
     alert_line = "如果 %s 还没收到我的消息，先打我电话；联系不上就报警" % _fmt_clock(alert_dt, d0)
     if rescue:
         alert_line += "（110，或消防救援 119、急救 120）"
@@ -3501,8 +3615,10 @@ def attach_refill(supply_plan: Dict[str, Any], refill: Optional[Dict[str, Any]])
 
 
 def run_route(args: argparse.Namespace) -> Dict[str, Any]:
-    date_str = args.date or (datetime.date.today() + datetime.timedelta(days=1)).isoformat()
+    date_str = args.date or (_today() + datetime.timedelta(days=1)).isoformat()
     start_h, start_m = _parse_hhmm(args.start_time)
+    if args.latest_finish and _parse_hhmm(args.latest_finish) <= (start_h, start_m):
+        raise RuntimeError("--latest-finish %s is not after --start-time %s." % (args.latest_finish, args.start_time))
 
     # Early date sanity check before any network call
     validate_forecast_dates(date_str, num_days=1)
@@ -3785,6 +3901,10 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
             "sunset": days_out[-1]["summary"]["sunset"],
             "daylight_buffer_min": days_out[-1]["summary"]["daylight_buffer_min"],
             "required_buffer_min": req_sunset_buf,
+            "finish_deadline": resolve_finish_deadline(
+                day_ctx[-1]["finish_dt"].date(), days_out[-1]["summary"]["sunset"], args.latest_finish,
+                day_ctx[-1]["finish_dt"], req_sunset_buf),
+            "altitude": altitude_info(max_ele, max(c["ele_m"] for c in camps)),
         }
         if gpx_recorded_h is not None:
             route_summary["gpx_recorded_hours"] = gpx_recorded_h
@@ -3807,7 +3927,9 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
             party=args.party,
             sweat_type=sweat_type,
             reserve_reasons=reserve_reasons_for(args.party, min(day_bufs) if day_bufs else None,
-                                                req_sunset_buf, snow_pace["applied"]),
+                                                req_sunset_buf, snow_pace["applied"])
+            + (["回程余量不足"] if (route_summary["finish_deadline"] or {}).get("source") == "latest_finish"
+               and route_summary["finish_deadline"]["short"] else []),
         )
         refill_days: List[Dict[str, Any]] = []
         eat_all: List[Dict[str, Any]] = []
@@ -3836,7 +3958,8 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
             pts[0]["lat"], pts[0]["lon"], last["finish_dt"], day_wp_lists[-1][-1]["label"],
             cum_m[-1] / 1000.0, args.alert_buffer_h, None,
             [{"day": str(k + 1), "eta": c["finish_dt"].strftime("%m-%d %H:%M"),
-              "end": (camps[k]["label"] if k < len(camps) else "终点")} for k, c in enumerate(day_ctx)])
+              "end": (camps[k]["label"] if k < len(camps) else "终点")} for k, c in enumerate(day_ctx)],
+            latest_finish=args.latest_finish)
         gear_checklist = build_gear_checklist(
             style=args.style,
             party=args.party,
@@ -3905,6 +4028,8 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
         sunset_dt = datetime.datetime.fromisoformat(sunset_str)
         daylight_buffer_min = int(round((sunset_dt - finish_dt).total_seconds() / 60.0))
 
+    finish_deadline = resolve_finish_deadline(target_date, sunset_str, args.latest_finish, finish_dt, req_sunset_buf)
+
     # Point of No Return
     pnr_km = round(cum_m[pnr_idx] / 1000.0, 1)
     pnr_eta_dt = start_dt + datetime.timedelta(hours=cum_hours[pnr_idx])
@@ -3912,11 +4037,13 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
         "km": pnr_km,
         "eta": pnr_eta_dt.strftime("%H:%M"),
     }
-    if sunset_str:
-        sunset_dt = datetime.datetime.fromisoformat(sunset_str)
+    if finish_deadline:
+        h_, m_ = _parse_hhmm(finish_deadline["arrive_by"])
+        arrive_by_dt = datetime.datetime(target_date.year, target_date.month, target_date.day, h_, m_)
         rem_hours = max(0.5, cum_hours[-1] - cum_hours[pnr_idx])
-        latest_turn_dt = sunset_dt - datetime.timedelta(hours=rem_hours, minutes=req_sunset_buf)
+        latest_turn_dt = arrive_by_dt - datetime.timedelta(hours=rem_hours)
         pnr_obj["latest_turnaround"] = latest_turn_dt.strftime("%H:%M")
+        pnr_obj["based_on"] = finish_deadline["source"]
 
     # Evaluate each waypoint over its ETA window
     all_overrides = []
@@ -4011,6 +4138,9 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
         "required_buffer_min": req_sunset_buf,
         "point_of_no_return": pnr_obj,
         "naismith_est_hours": round(cum_hours[-1], 2),
+        "finish_deadline": finish_deadline,
+        "altitude": altitude_info(max_ele, float(waypoints_raw[len(waypoints_raw) // 2]["ele_m"])
+                                  if args.style == "heavy_camp" else None),
     }
     if gpx_recorded_h is not None:
         route_summary["gpx_recorded_hours"] = gpx_recorded_h
@@ -4037,7 +4167,7 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
         party=args.party,
         sweat_type=sweat_type,
         reserve_reasons=reserve_reasons_for(args.party, daylight_buffer_min, req_sunset_buf,
-                                            snow_pace["applied"]),
+                                            snow_pace["applied"], finish_deadline),
     )
     where_fn = make_where_fn(start_dt, cum_hours, cum_m, waypoints_raw)
     for ws in water_sources:
@@ -4053,7 +4183,8 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
     trip_card = build_trip_card(
         route_name, args.party, start_dt, names["start_name"] or waypoints_raw[0]["label"],
         pts[0]["lat"], pts[0]["lon"],
-        finish_dt, waypoints_raw[-1]["label"], cum_m[-1] / 1000.0, args.alert_buffer_h, pnr_obj)
+        finish_dt, waypoints_raw[-1]["label"], cum_m[-1] / 1000.0, args.alert_buffer_h, pnr_obj,
+        latest_finish=args.latest_finish)
 
     gear_checklist = build_gear_checklist(
         style=args.style,
@@ -4239,7 +4370,7 @@ def _risk_level_from_day(override_alerts: List[str], flags: List[str]) -> str:
 
 
 def run_spot(args: argparse.Namespace) -> Dict[str, Any]:
-    date_str = args.date or datetime.date.today().isoformat()
+    date_str = args.date or _today().isoformat()
     days_n = max(1, min(14, args.days))
     start_date, forecast_days = validate_forecast_dates(date_str, num_days=days_n)
 
@@ -4375,6 +4506,7 @@ def run_spot(args: argparse.Namespace) -> Dict[str, Any]:
         "lon": round(args.lon, 5),
         "ele_m": round(ele_m),
         "ele_source": ele_source,
+        "altitude": altitude_info(ele_m),
         "style": args.style,
         "party": args.party,
         "high_altitude": high_altitude,
@@ -4504,6 +4636,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="用户确认的途中水源：逗号分隔的里程 km 或 GPX <wpt> 名称（标为已确认）",
     )
+    pr.add_argument("--latest-finish", default=None,
+                    help="回程交通截止 HH:MM（如末班车）；和日落取更紧的那个算余量与最晚折返（多日只看最后一天）")
     pr.add_argument("--alert-buffer-h", type=float, default=ALERT_BUFFER_H,
                     help="报备卡报警时间 = 预计下山 + 该缓冲小时（默认 2）")
     pr.add_argument(

@@ -27,6 +27,7 @@ description: 户外徒步气象风控与装备决策：基于 GPX 轨迹或单�
 - **日期缺失**：只发 GPX 不说日期时，先用一句话问出行日期，不要自己猜周末去跑。用户给了日期就按该日跑；换日期时整份重跑，不沿用旧日期结论。
 - **GPX 自带时间**：两步路等平台的计划轨迹时间戳常不可信，以脚本 `naismith_est_hours`（已乘 `pace_factor` 和积雪修正）为准，`gpx_recorded_hours` 仅作对照。`meta.gpx_time_suspect == true`（两者差 >30%）时，在报告里用一句话说明「轨迹自带时间不可信，已按个人配速估算」。
 - **GPX 自带里程/爬升**：两步路（GPSBabel 导出）等平台会在文件头 `<extensions>` 写 `ElevationGain`（m）、`Distance`（m）、`TimeUsed`（ms），脚本读到 `meta.gpx_extensions`（`elevation_gain_m` / `distance_m` / `time_used_h`，缺失或格式不对为 `null`；三项全缺时 `present: false`）。脚本爬升按 70 m 距离窗口平滑后累加，和两步路自带 `ElevationGain` 可差 3–4%。以 `route_summary` 的自算值为准；`gpx_extensions` 只在报告关键数下方并列一行对照，不参与裁决、配速和补给。用户问「为什么和两步路不一样」时用这句解释，不要改用文件值。
+- **回程交通**：用户提到末班车、包车约定时间、景区索道末班或下山后要赶的车时，用 `--latest-finish HH:MM` 传给脚本；不要为此单独追问。
 - **最小化追问策略**：仅在强影响结论的关键变量缺失时（如既无 GPX 也无坐标、或日期完全未知），用**一句话**确认；其余走默认值，并在报告顶部透明标注本次默认假设。
 
 ### 2. 读取个人画像
@@ -69,6 +70,8 @@ description: 户外徒步气象风控与装备决策：基于 GPX 轨迹或单�
   ```
 
 若脚本报错退出（如超出 Open-Meteo 15 天预报上限、断网或 429 耗尽），**直接如实报告错误原因，绝不编造数据或输出半份判定**。
+
+**回程截止（`--latest-finish`）**：脚本把日落（要求余量 = `sunset_buffer_min`，独行 +30）和回程截止（要求提前 30 min 到，暂定）各算一遍，取「最晚到达时间」更早的那个作为 `route_summary.finish_deadline`，最晚折返时间按它重算（`point_of_no_return.based_on` 写明依据）。`finish_deadline.source == "latest_finish"` 时，关键数里的「日落余量」换成「回程余量」，报告写「最晚折返按 16:30 末班车倒推」。`finish_deadline.short` 为真时和日落余量不足一样处理：在风险节写明，考虑提前出发或改短线路。多日行程只看最后一天。
 
 **积雪配速修正**：`route` 默认按 `past_48h_ground.snowfall_cm` 分档放慢 ETA（5–10 cm ×1.1，10–20 cm ×1.25，≥20 cm ×1.4），最晚折返时间和日落余量随之重算。结果在 `route_summary.snow_pace`。分档系数是暂定值，首次触发时告诉用户系数并问是否合适；用户不认可时加 `--no-snow-pace` 重跑，报告里注明「未计入积雪减速」。
 
@@ -122,6 +125,7 @@ description: 户外徒步气象风控与装备决策：基于 GPX 轨迹或单�
 - 多模型分歧点（`model_agreement` 为 `MEDIUM`/`LOW` 的时段，或 `POST_MIDPOINT_SPREAD` 后半程分歧；超过 72h 预报必须标注「临行前 12h 复跑」）。
 - **高温**：`HEAT_STRESS` 时写最坏热指数和在哪个节点 / 时段；建议早出发、正午 11:00–15:00 避开暴露路段（依据 `references/layering_guide.md`「高温与高湿」）。热指数达到中暑红线时它在 `safety_override_alerts` 里，按硬安全护栏处理。
 - `UV_HIGH`（紫外线指数 ≥ 6）只有 GFS 一家给值，写成提醒「紫外线强（GFS），注意防晒」，不参与裁决，不要因此降级。
+- **海拔 2500–3500 m**（`route_summary.altitude.band` / `meta.altitude.band == "2500-3500"`）：把 `altitude.reminders` 写进本节（高反症状和下撤条件必写；有营地时写睡眠海拔那条）。注明 `not_adjusted`：配速和风、冷阈值没有按海拔修正。不要自己加系数，也不要因此降级裁决。用户问「要不要放慢配速」时，回答这一档还没定，建议按实测轨迹校准。`> 3500 m` 照旧，脚本已修正。
 - 如有 `scenery_info`（雾凇/云海/白化弱信号），作为 **INFO 景观看点**单列一句，注明不参与裁决（云海/白化须说明接口无云顶高度）。
 - **封山 / 防火期**：每份简报固定写一句「出发前确认是否封山、是否禁止用火」，放在本节最后一条（PDF 写进 brief `risks` 的最后一条；`risks` 已满 5 条时删掉一条不那么要紧的，不要删这句）。脚本拿不到封山和防火信息，这句话不能省，也不要改写成「已确认」。
 
@@ -133,7 +137,7 @@ description: 户外徒步气象风控与装备决策：基于 GPX 轨迹或单�
 - 多日：按 `days[]` 逐日列水和路粮；`camp` 非空时另列营地用水（L/晚）和正餐（g/晚）。
 - 注明估算依据：体重、负重。`body_weight_assumed` 或 `pack_assumed` 为真时写「按默认值估算」。
 - `notes` 照录（电解质、保温杯热水、≥ 3 L 时确认途中补水等）。
-- **余量**：`reserve_reasons` 非空时（独行、日落余量不足、积雪减速），备用水和应急粮已经上调。写一句「余量按独行上调到 X L / Y kcal」，不要自己再加。
+- **余量**：`reserve_reasons` 非空时（独行、日落余量不足、回程余量不足、积雪减速），备用水和应急粮已经上调。写一句「余量按独行上调到 X L / Y kcal」，不要自己再加。
 - **途中补水**：`supply_plan.refill.text` 非空时照录（「出发带 X L，在 km Y 补到 Z L」）。标「未确认」的水源取自轨迹航点名，原样保留「未确认」，并提醒确认前水具按全天容量准备。用户确认后加 `--water-sources` 重跑。`refill` 为 `null` 时写「沿线没有已知水源，水全程自带」。
 - **进食时间**：`supply_plan.eat_schedule` 是按节点 ETA 每 1–1.5 h 一次的进食点（时间、地点、kcal）。PDF 由脚本自动渲染成一行；Markdown 版写成一行「几点在哪儿吃约多少 kcal」，不另开章节。
 - **出汗体质**：`water_factor_source == "sweat_type"` 时，饮水按档案「易出汗」×1.2 起算，`notes` 里有说明，照录。已经校准过（`profile`）就不提。
@@ -205,6 +209,13 @@ description: 户外徒步气象风控与装备决策：基于 GPX 轨迹或单�
 
 ## 闭环机制
 
+### 健康信息（可选，默认不收集）
+只有用户主动提起，或明确同意时，才在 `profile.md` 下方加一节「健康信息（仅本地）」，写常用药、过敏、慢性病。规则：
+- 只存在本机 `profile.md`，不进脚本计算，不写进 brief、PDF、报备卡，也不复制到 `reports/`。
+- 用途只有一个：装备核查时提醒「带上常用药（如哮喘喷雾、降压药）」「过敏药 / 肾上腺素笔」。写进聊天回复，不写进 PDF。
+- 不评估病情，不给用药建议。高海拔、高温、极寒行程碰上慢性病时，只说一句「出发前问一下医生」。
+- 用户要求删除时，整节删掉，并确认已删。
+
 ### 冷启动自动建档
 当 `meta.profile_loaded == false` 时，先完整输出本次评估报告，然后在文末用 **3–4 个简短问题**引导用户建立本地档案：
 1. 平时配速节奏偏快、标准还是偏慢（含拍照休息）？希望日落前至少留多少分钟余量？体重大概多少 kg（用来算带多少水和吃的）？比一般人容易出汗吗？
@@ -232,7 +243,7 @@ description: 户外徒步气象风控与装备决策：基于 GPX 轨迹或单�
 
 - `scripts/analyze_route.py` —— 确定性计算引擎（Python 3.9+ 标准库，`route` / `spot` / `calibrate`）
 - `scripts/render_report.py` —— 把分析 JSON + brief 渲染成 PDF，含手机版 / A4 打印版两个预设（标准库 + 本机 Chrome headless；无 Chrome 时退回 Markdown）
-- `tests/` —— 离线单元测试（`test_supply.py` 补给估算与校准，`test_render.py` 报告辅助函数，`test_heat.py` 高温与湿度，`test_phase3.py` 报备卡、补水、余量与进食时间；`python3 -m unittest discover tests`）
+- `tests/` —— 离线测试（`test_supply.py` 补给估算与校准，`test_render.py` 报告辅助函数，`test_heat.py` 高温与湿度，`test_phase3.py` 报备卡、补水、余量与进食时间，`test_phase4.py` 海拔档与回程截止，`test_fixtures.py` 用 `fixtures/` 里缓存的真实预报跑 route / spot 全流程；`python3 -m unittest discover tests`）
 - `references/risk_matrix.md` —— 四层风控红绿灯标准、硬安全护栏与场景修正系数表
 - `references/layering_guide.md` —— 按温区（含 ≥ 25°C / 高湿）、阵风（m/s）、降水/暗冰的分层穿衣策略
 - `references/supply_guide.md` —— 按体重、负重、线路强度与气温估算饮水和食物的公式、系数，余量档位、途中补水、进食时间与行后校准
