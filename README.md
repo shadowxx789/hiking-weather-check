@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-**An Agent Skill for hiking weather risk and gear checks.** Give your AI agent a GPX track (or a peak) and a date. It pulls four Open-Meteo forecast models and returns a `GO / CAUTION / NO-GO` verdict, hour-by-hour precipitation, a latest turnaround time, water and food amounts sized to your body weight, and a gear check against your own inventory, rendered as a phone-friendly or A4 PDF brief.
+**An Agent Skill for hiking weather risk and gear checks.** Give your AI agent a GPX track (or a peak) and a date. It pulls four Open-Meteo forecast models and returns a `GO / CAUTION / NO-GO` verdict, hour-by-hour precipitation, a latest turnaround time, water and food amounts sized to your body weight, where to refill and when to eat, and a gear check against your own inventory, rendered as a phone-friendly or A4 PDF brief. Solo hikers also get a trip card to forward to someone at home.
 
 Works with Claude Code, Codex, Cursor and other agents that support the [Agent Skills](https://agentskills.io) standard.
 
@@ -26,7 +26,7 @@ The agent clones the repo, runs the self-checks and checks your environment. The
 
 ## How it works
 
-1. Send the agent a GPX track (or a peak name + elevation) and the trip date. If you leave out the date, the agent asks for it instead of guessing.
+1. Send the agent a GPX track (or a peak name + elevation) and the trip date. If you leave out the date, the agent asks for it instead of guessing. Mention anything that limits the day, such as "solo", "there's a spring at the col" or "the last bus leaves at 16:30"; the agent passes it to the script.
 2. The agent runs `scripts/analyze_route.py`, which fetches the four models and computes everything the verdict depends on.
 3. Before rendering, the agent asks which layout you want: **mobile**, **A4 print**, or both. Your choice is reused for the rest of the conversation and can be saved in `profile.md`.
 4. You get a four-line summary in chat (verdict, latest turnaround, one line on precipitation, how much water and food to carry) plus the PDF. Solo hikes also get a plain-text trip card to forward to someone staying behind.
@@ -45,10 +45,98 @@ The agent clones the repo, runs the self-checks and checks your environment. The
 7. **Snow cover slows the ETA.** Pace is slowed in tiers based on snowfall in the 48 h before the trip, and the latest turnaround is recalculated. `--no-snow-pace` turns this off.
 8. **Gear checked against what you actually own.** Each item in `profile.md` is marked 有 (have) / 暂无 (don't have) / 未写 (not recorded), and the script turns that into ✅ / ⚠️ / ❌. If a required item is "don't have", the verdict is capped at `CAUTION`. On snowy or windy days, gloves and the first-aid kit are listed on their own.
 9. **Water and food sized to you and the route.** Body weight + pack, distance, gain and loss, hours on the move, temperature, humidity (via the heat index) and sun give litres of water and grams of trail food (per day on multi-day trips, plus camp water and meals), with reminders for electrolytes, a hot-water flask and refilling on the way. Bottle / bladder capacity is checked as the "水具" gear item. All amounts are per person, for your own body weight; on group trips the brief adds how much to add or subtract per 10 kg so companions can scale to their own weight. Without a body weight in `profile.md`, 70 kg is assumed and the brief says so.
-10. **Refills, eating stops and reserves.** GPX `<wpt>` names containing 水源 / 取水 / 泉 / 溪 / 山庄 / 小卖部 / 补给 (spring, stream, lodge, shop) become refill points, and the brief says "start with X L, refill to Z L at km Y". Sources taken from waypoint names are marked unconfirmed, so bottle capacity still covers the whole day; sources you confirm with `--water-sources` shrink the required capacity to the longest leg. Trail food is split into stops every 1–1.5 h by node ETA. Solo hikes, a daylight margin below the required one, and snow slowdown each add 0.25 L of reserve water and 200 kcal of emergency food. If `profile.md` says 易出汗 (sweats a lot) and `water_factor` has not been calibrated yet, water starts at ×1.2.
-11. **Return transport and altitude.** `--latest-finish 16:30` (last bus, booked pickup) is compared with sunset; whichever leaves the earlier "arrive by" time sets the latest turnaround, and the brief shows the return margin instead of the daylight margin. Routes topping out at 2500–3500 m get altitude-sickness, sleeping-altitude and sun reminders plus a sun-protection gear item; pace and thresholds are left unchanged for now. Above 3500 m the existing corrections apply.
-12. **Trip card.** `trip_card` holds the route, start point coordinates, start time, latest turnaround, planned finish and an alarm time (planned finish + 2 h, `--alert-buffer-h`), as text ready to forward. It is required for solo hikes and optional for groups. Inside China it lists 110 / 119 / 120; elsewhere the agent adds the local number.
-13. **Multi-day trips and post-hike calibration.** Multi-day routes are split by `--camps` > GPX `<wpt>` camp markers > `--max-day-hours`, and each camp night (20:00–07:00) is evaluated separately. A recorded track recalibrates `pace_factor` with exponential smoothing.
+10. **Refills on the way.** Springs, streams, lodges and shops named in the GPX waypoints (or confirmed by you) turn into "start with X L, refill to Z L at km Y".
+11. **Eating stops.** Trail food is split into stops every 1–1.5 h, placed on named waypoints where possible.
+12. **Reserves that follow the risk.** Solo hikes, a short daylight or return margin, and snow slowdown each add reserve water and emergency food.
+13. **Return-transport deadline.** A last bus or booked pickup (`--latest-finish`) is weighed against sunset, and the tighter one sets the latest turnaround.
+14. **Trip card for solo hikes.** A plain-text message with route, start point, turnaround, planned finish and "call for help if you haven't heard from me by …".
+15. **2500–3500 m reminders.** Altitude-sickness, sleeping-altitude and sun reminders for routes in this band; above 3500 m pace and thresholds are corrected as before.
+16. **Multi-day trips and post-hike calibration.** Multi-day routes are split by `--camps` > GPX `<wpt>` camp markers > `--max-day-hours`, and each camp night (20:00–07:00) is evaluated separately. A recorded track recalibrates `pace_factor` with exponential smoothing.
+
+---
+
+## Trip planning details
+
+Weather is only part of the decision. These features cover how much you carry, when you eat, when you must be down and who knows where you are. Example output below is from the Niuwangzhai loop (17 km, +1420 m, 2026-12-19, 07:30 start, 70 kg). The script prints Chinese; translations follow each example.
+
+### Refills on the way
+
+The script reads GPX waypoint names containing 水源 / 取水 / 泉 / 溪 / 山庄 / 小卖部 / 补给 (water source, spring, stream, lodge, shop, supply point) within 300 m of the track. Hot springs (温泉) are ignored. Day water is split across the legs by walking time, and each leg carries the reserve:
+
+```text
+出发带 1.7 L，在 km 3.0（柿子林）补到 1.8 L，在 km 8.5（水源）补到 2.3 L（泉水溪水过滤后再喝）
+```
+
+"Start with 1.7 L, refill to 1.8 L at km 3.0, refill to 2.3 L at km 8.5 (filter spring and stream water)."
+
+- Sources found only in waypoint names are marked **未确认 (unconfirmed)**, because they may be dry or closed. Until you confirm them, the bottle capacity in the gear check still covers the whole day.
+- Tell the agent which sources you know are there, or pass `--water-sources 8.5,柿子林` (km or waypoint names). Confirmed sources shrink the required bottle capacity to the longest leg (2.3 L instead of 3.6 L in the example).
+- Springs and streams add "净水片/滤水器" (purification tablets or filter) to the gear check. Lodges and shops are treated as places to buy water.
+
+### Eating stops
+
+The day's trail food is split into stops every 1.0–1.5 h. A stop within 20 min of a named waypoint moves onto it, so it is easy to recognise on the trail. The brief shows one line in the supply section:
+
+```text
+进食：08:48 km 1.5 · 10:07 km 4.1 · 11:26 km 7.3 · 12:48 起风尖 · 14:04 临崖 · 15:36 陡降段，每次约 300 kcal（70 g）
+```
+
+"Eat at 08:48 (km 1.5), 10:07, 11:26, 12:48 at Qifengjian, 14:04 at Linya, 15:36 at the steep descent; about 300 kcal (70 g) each time."
+
+### Reserves that follow the risk
+
+The base reserve is 0.5 L of water and 400 kcal of emergency food. Each of these adds 0.25 L and 200 kcal, and they stack:
+
+| Trigger | When |
+| :--- | :--- |
+| Solo | `--party solo` |
+| Short daylight margin | Planned finish leaves less than the required margin before sunset |
+| Short return margin | `--latest-finish` is the tighter deadline and you'd arrive less than 30 min before it |
+| Snow slowdown | Snow in the 48 h before the trip slowed the ETA |
+
+These are the situations where you're most likely to be out longer than planned. The extra reserve doesn't change the planned amounts used for post-hike calibration.
+
+If `profile.md` says **易出汗** (sweats a lot) under 耐寒与出汗体质 and `water_factor` hasn't been calibrated yet, water starts at ×1.2. After your first calibration the measured factor takes over.
+
+### Return-transport deadline
+
+Use this when you have to catch something at the bottom: a rural bus, a shuttle, a booked driver, the last cable car. Tell the agent "last bus 16:30", or pass `--latest-finish 16:30`. The script works out two "arrive by" times and uses the earlier one:
+
+- Sunset: 17:12, minus your sunset margin (60 min, +30 solo).
+- Transport: departure time minus 30 min.
+
+On the example route, a group hike turns around at 12:49 by sunset. With a 15:30 bus the latest turnaround moves to 11:37, and the key-number box in the brief changes from "daylight margin" to "return margin". With a late bus (20:00) nothing changes. If you drive or aren't in a hurry after the hike, leave it out.
+
+### Trip card for solo hikes
+
+`trip_card` is a message for someone staying behind. The agent sends it after the summary in a code block, ready to forward. It is required for solo hikes and offered on request for groups:
+
+```text
+【出行报备】合肥庐江牛王寨起风尖蝴蝶线
+日期：2026-12-19（周六）
+人数：独行
+起点：柯坦镇虎洞村新时代文明实践站，坐标 31.24659, 117.09312（WGS-84）
+出发：07:30，全程 17.0 km
+最晚折返：12:19 还没过 km 10.2 就原路下撤
+预计下山：16:42（终点）
+回程截止：16:30（末班车等）
+如果 18:42 还没收到我的消息，先打我电话；联系不上就报警（110，或消防救援 119、急救 120），告诉对方线路名和起点坐标。
+```
+
+It lists the route, date, solo or group, trailhead name and coordinates, start time, latest turnaround, planned finish, the return deadline if given, and an alarm time: "if you haven't heard from me by 18:42, call me; if you can't reach me, call the police (110, fire and rescue 119, ambulance 120) and give them the route name and trailhead coordinates."
+
+- The alarm time is the planned finish plus 2 h (`--alert-buffer-h` to change).
+- The route name and trailhead come from the GPX (2bulu exports include both); `--name` overrides the route name.
+- Inside China it lists 110 / 119 / 120. Elsewhere the agent adds the local emergency number (112 in Europe, 911 in the US).
+- Multi-day trips list the planned arrival at each camp.
+
+### 2500–3500 m
+
+Routes topping out in this band get reminders in the risks section: altitude-sickness symptoms and when to stop climbing and descend, the camp's sleeping altitude on overnight trips, and stronger UV. The gear check adds sunscreen, sunglasses and lip balm (recommended). Pace, wind and cold thresholds, and water are **not** adjusted in this band yet, and the brief says so. Above 3500 m the existing corrections for pace, thresholds and water still apply.
+
+### Health information (opt-in)
+
+The skill doesn't ask about health. If you bring it up, the agent adds a "健康信息（仅本地）" section to your local `profile.md` (regular medication, allergies, chronic conditions) and only uses it to remind you to pack medication. It never goes into the script, the PDF, the trip card or `reports/`, and the agent gives no medical advice. Ask the agent to delete it at any time.
 
 ---
 
@@ -56,11 +144,11 @@ The agent clones the repo, runs the self-checks and checks your environment. The
 
 Both the PDF and the Markdown fallback use these seven sections (wind always in `m/s`):
 
-1. **Verdict and key numbers.** `GO` / `CAUTION` / `NO-GO`, a one-line conclusion and up to three reasons; distance/gain, ETA at the finish, latest turnaround, daylight margin. The number that drives the verdict is highlighted. Hard safety alerts go on the very first line.
+1. **Verdict and key numbers.** `GO` / `CAUTION` / `NO-GO`, a one-line conclusion and up to three reasons; distance/gain, ETA at the finish, latest turnaround, daylight margin (or return margin when a last bus is tighter). The number that drives the verdict is highlighted. Hard safety alerts go on the very first line.
 2. **Precipitation.** An hourly per-model table (dry stretches collapsed into one row), an "n of 4 models" summary, freezing-precipitation warnings and any single-model notes (one line per model and field, listing every node it hit).
 3. **Waypoints.** Arrival time, worst feels-like temperature, worst gust and ground condition at each node, with an elevation profile marking the turnaround line and icy nodes.
-4. **Risks and time limits.** The hardest section, ground conditions in the 48 h before (marked as forecast or observed), the snow pace adjustment, periods where models disagree, and a fixed reminder to check for trail closures and fire bans before leaving.
-5. **Supplies.** Per-person total water (including a reserve of 0.5 L, raised for solo / short daylight / snow) and grams of trail food, a per-day table and camp amounts on multi-day trips, the body weight and pack weight used, a refill line when there are water sources on the way, and one line of eating stops.
+4. **Risks and time limits.** The hardest section, ground conditions in the 48 h before (marked as forecast or observed), the snow pace adjustment, periods where models disagree, altitude reminders at 2500 m and above, and a fixed reminder to check for trail closures and fire bans before leaving.
+5. **Supplies.** Per-person total water (including a reserve of 0.5 L, raised for solo / short daylight or return margin / snow) and grams of trail food, a per-day table and camp amounts on multi-day trips, the body weight and pack weight used, a refill line when there are water sources on the way, and one line of eating stops.
 6. **Gear check.** Sorted ❌ → ⚠️ → ✅, with a workaround for each gap.
 7. **Layering.** When to switch between the moving layer, the ridge wind layer and the static warm layer.
 
@@ -134,6 +222,10 @@ No API key, no dependencies, Python 3.9+.
 python3 scripts/analyze_route.py route /path/to/track.gpx \
   --date 2026-12-19 --start-time 07:30 --style day_light --party group
 
+# Solo, with a confirmed spring at km 8.5 and a 16:30 last bus
+python3 scripts/analyze_route.py route /path/to/track.gpx \
+  --date 2026-12-19 --party solo --water-sources 8.5 --latest-finish 16:30
+
 # Multi-day, heavy pack (camp split priority: --camps km or <wpt> name > GPX <wpt> camp markers > --max-day-hours)
 python3 scripts/analyze_route.py route /path/to/multi_day.gpx \
   --date 2026-12-19 --style heavy_camp --party solo --camps 10.5,22.0 --pack-kg 14
@@ -158,7 +250,7 @@ Main fields in the `route` output:
 | `supply_plan` | Per-person water and food: per-day energy, litres, grams of trail food, camp amounts, totals with reserves, the basis used and reminders. `per_10kg_body` is the change in water (L) and food (g) per 10 kg of body weight; `planned_for_calibrate` holds the planned amounts that `calibrate --water-planned-l` / `--food-planned-g` expect |
 | `supply_plan.refill` | Water sources on the way (`sources`, each with `confirmed`), per-day start carry and refill amounts, the bottle capacity needed (`capacity_l`) and a ready sentence in `text`; `null` without sources |
 | `supply_plan.eat_schedule` | Eating stops: time, km, place (`at_node` when it falls on a key node), kcal and grams |
-| `supply_plan.reserve_reasons` | Why the reserve was raised (独行 solo / 日落余量不足 short daylight / 积雪减速 snow slowdown) |
+| `supply_plan.reserve_reasons` | Why the reserve was raised (独行 solo / 日落余量不足 short daylight / 回程余量不足 short return margin / 积雪减速 snow slowdown) |
 | `route_summary.finish_deadline` | The binding finish deadline (`source`: `sunset` or `latest_finish`), `arrive_by`, margin, and `checks` for both |
 | `route_summary.altitude` / `meta.altitude` | Altitude band (`<2500` / `2500-3500` / `>3500`) and reminder sentences |
 | `trip_card` | Trip card for the person staying behind: `required` (solo), `alert_at`, `rescue_numbers`, and the full plain text in `text` |
