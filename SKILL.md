@@ -26,6 +26,7 @@ description: 户外徒步气象风控与装备决策：基于 GPX 轨迹或单�
 - **补给相关**：用户提到途中水源、山庄、小卖部时记下来，写进补给节的建议；不要为此单独追问。`spot` 模式用户说了计划走几小时时加 `--hours`，否则不出补给估算。
 - **日期缺失**：只发 GPX 不说日期时，先用一句话问出行日期，不要自己猜周末去跑。用户给了日期就按该日跑；换日期时整份重跑，不沿用旧日期结论。
 - **GPX 自带时间**：两步路等平台的计划轨迹时间戳常不可信，以脚本 `naismith_est_hours`（已乘 `pace_factor` 和积雪修正）为准，`gpx_recorded_hours` 仅作对照。`meta.gpx_time_suspect == true`（两者差 >30%）时，在报告里用一句话说明「轨迹自带时间不可信，已按个人配速估算」。
+- **GPX 自带里程/爬升**：两步路（GPSBabel 导出）等平台会在文件头 `<extensions>` 写 `ElevationGain`（m）、`Distance`（m）、`TimeUsed`（ms），脚本读到 `meta.gpx_extensions`（`elevation_gain_m` / `distance_m` / `time_used_h`，缺失或格式不对为 `null`；三项全缺时 `present: false`）。脚本爬升按 70 m 距离窗口平滑后累加，和两步路自带 `ElevationGain` 可差 3–4%。以 `route_summary` 的自算值为准；`gpx_extensions` 只在报告关键数下方并列一行对照，不参与裁决、配速和补给。用户问「为什么和两步路不一样」时用这句解释，不要改用文件值。
 - **最小化追问策略**：仅在强影响结论的关键变量缺失时（如既无 GPX 也无坐标、或日期完全未知），用**一句话**确认；其余走默认值，并在报告顶部透明标注本次默认假设。
 
 ### 2. 读取个人画像

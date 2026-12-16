@@ -130,6 +130,7 @@ python3 scripts/analyze_route.py route /path/to/multi_day.gpx \
 - 默认按 WGS-84 读取，并用 Open-Meteo `/v1/elevation` 做 DEM 海拔对照检测坐标系。检测到疑似 GCJ-02 时**不自动纠偏**，由 Agent 先问轨迹来源、再问是否纠偏，确认后加 `--coord gcj02` 重跑（不修改原文件）。
 - GPX 缺 `<ele>` 时自动用 DEM 补全海拔，并标注 `ele_source: "dem_fallback"`。
 - GPX 自带时间与按个人配速的估算相差超过 30% 时，标注 `gpx_time_suspect`。两步路等平台的计划轨迹常带假时间。
+- GPX 文件头 `<extensions>` 自带 `ElevationGain` / `Distance` / `TimeUsed`（两步路 GPSBabel 导出）时，读入 `meta.gpx_extensions`，报告关键数下方并列一行「轨迹自带 vs 脚本自算」。脚本爬升按 70 m 距离窗口平滑，和两步路自带值可差 3–4%；以自算值为准，文件值不参与裁决。
 - 常用参数：`--style day_light|multi_hut|heavy_camp`、`--party solo|group|beginner`、`--pace`（临时覆盖配速系数）、`--no-snow-pace`（关闭积雪减速）、`--use-gpx-time`、`--pack-kg`（本次背包总重，用于补给估算；默认 6 / 9 / 15 kg）。
 
 `route` 输出里的主要字段：
@@ -144,6 +145,7 @@ python3 scripts/analyze_route.py route /path/to/multi_day.gpx \
 | `waypoints` | 各节点到达时间、中位数/最坏值、风险标签；`precip_window_mm` 是到达前后各 1 h 的累计降水 |
 | `supply_plan` | 每人饮水与路粮：逐日能量、水量、路粮克数，营地用量，总量与余量，估算依据和提醒。`per_10kg_body` 是体重每增减 10 kg 水（L）和食物（g）的增减量；`planned_for_calibrate` 是 `calibrate --water-planned-l` / `--food-planned-g` 要的计划量 |
 | `gear_checklist` / `gear_status` | 装备清单、对照库存的状态，以及必带缺口导致的裁决上限 |
+| `meta.gpx_extensions` | GPX 文件自带的 `elevation_gain_m`（m）、`distance_m`（m）、`time_used_h`（h），读不到为 `null`，三项全无时 `present: false`；只作对照 |
 
 ### 2. 无轨迹单点多日挑窗口（`spot` 模式）
 

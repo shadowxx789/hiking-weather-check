@@ -516,6 +516,66 @@ def parse_gpx(path: str) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     return pts, wpts
 
 
+def _ext_key(tag: str) -> str:
+    """Local tag name, lower-cased; drops '{uri}' and 'prefix:' forms."""
+    return _strip_ns(tag).rsplit(":", 1)[-1].lower()
+
+
+def _ext_float(text: Optional[str]) -> Optional[float]:
+    if text is None:
+        return None
+    try:
+        v = float(text.strip())
+    except (ValueError, AttributeError):
+        return None
+    if not math.isfinite(v) or v < 0:
+        return None
+    return v
+
+
+def parse_gpx_extensions(path: str) -> Dict[str, Any]:
+    """Track totals some apps (e.g. 2bulu via GPSBabel) write in the file-level
+    <extensions>: ElevationGain (m), Distance (m), TimeUsed (ms). Shown next to
+    the script's own numbers for reference only; never used in any calculation.
+    Any parse problem yields nulls instead of an error."""
+    out: Dict[str, Any] = {"elevation_gain_m": None, "distance_m": None, "time_used_h": None, "present": False}
+    try:
+        with open(path, "rb") as f:
+            raw = f.read()
+        try:
+            root = ET.fromstring(raw)
+        except ET.ParseError:
+            return out
+        # Only file-level blocks: <gpx><extensions> and <gpx><metadata><extensions>.
+        blocks = []
+        for child in root:
+            k = _ext_key(child.tag)
+            if k == "extensions":
+                blocks.append(child)
+            elif k == "metadata":
+                blocks.extend(c for c in child if _ext_key(c.tag) == "extensions")
+        found: Dict[str, Optional[float]] = {}
+        for blk in blocks:
+            for el in blk.iter():
+                k = _ext_key(el.tag)
+                if k in ("elevationgain", "distance", "timeused") and found.get(k) is None:
+                    found[k] = _ext_float(el.text)
+        gain = found.get("elevationgain")
+        dist = found.get("distance")
+        used = found.get("timeused")
+        if gain is not None:
+            out["elevation_gain_m"] = round(gain, 2)
+        if dist is not None:
+            d = round(dist, 1)
+            out["distance_m"] = int(d) if d.is_integer() else d
+        if used is not None:
+            out["time_used_h"] = round(used / 3600000.0, 2)
+        out["present"] = any(out[k] is not None for k in ("elevation_gain_m", "distance_m", "time_used_h"))
+    except Exception:  # noqa: BLE001 - reference-only field, must never break a run
+        return {"elevation_gain_m": None, "distance_m": None, "time_used_h": None, "present": False}
+    return out
+
+
 def check_coordinates_dem(
     pts: List[Dict[str, Any]],
     coord_mode: str,
@@ -2872,6 +2932,7 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
 
     # 1. Parse GPX
     pts, wpts = parse_gpx(args.gpx)
+    gpx_extensions = parse_gpx_extensions(args.gpx)
 
     # 2. Coordinate check (DEM comparison); NEVER auto-convert in auto mode
     coord_check = check_coordinates_dem(pts, args.coord, cache_dir=cache_dir, use_cache=use_cache)
@@ -3116,6 +3177,7 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
             "pressure_levels": levels,
             "profile_loaded": profile_loaded,
             "coord_check": coord_check,
+            "gpx_extensions": gpx_extensions,
         }
         if topology_uncertain:
             meta_obj["topology_uncertain"] = True
@@ -3309,6 +3371,7 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
         "pressure_levels": levels,
         "profile_loaded": profile_loaded,
         "coord_check": coord_check,
+        "gpx_extensions": gpx_extensions,
     }
     if topology_uncertain:
         meta_obj["topology_uncertain"] = True

@@ -221,6 +221,31 @@ def kpis(r: Dict[str, Any], b: Dict[str, Any]) -> str:
     return out + "</div>"
 
 
+def _num(v: Any) -> Optional[float]:
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    return float(v)
+
+
+def _pct(own: float, ref: float) -> str:
+    return "%+.1f%%" % ((own - ref) / ref * 100.0) if ref else "—"
+
+
+def gpx_ext_line(r: Dict[str, Any]) -> str:
+    """One small line comparing the GPX file's own distance / gain with the
+    script's. Reference only; the line is omitted when any of the four values
+    (file or script, distance or gain) is missing."""
+    ext = (r.get("meta") or {}).get("gpx_extensions") or {}
+    S = r.get("route_summary") or {}
+    fd, fg = _num(ext.get("distance_m")), _num(ext.get("elevation_gain_m"))
+    od, og = _num(S.get("distance_km")), _num(S.get("elevation_gain_m"))
+    if not ext.get("present") or None in (fd, fg, od, og) or fd <= 0 or fg <= 0:
+        return ""
+    return ('<p class="cap gpxext">轨迹自带 %.2f km / +%d m；脚本自算 %.2f km / +%d m'
+            '（距离 %s，爬升 %s，以自算为准）</p>') % (
+        fd / 1000.0, round(fg), od, round(og), _pct(od * 1000.0, fd), _pct(og, fg))
+
+
 def _label_positions(points: List[Tuple[float, float, str]], width: float, font: int) -> List[Tuple[float, float, str, str]]:
     """Place labels above the curve first, then below; never overlap each other or markers."""
     placed: List[Tuple[float, float, float, float]] = []
@@ -507,6 +532,7 @@ h2 { font-size:%(h2)spt; margin:18px 0 8px; padding-bottom:4px; border-bottom:1.
 .kpi b { display:block; font-size:%(kpi)spt; line-height:1.25; white-space:nowrap; }
 .kpi .sub { display:block; color:#5f6d75; font-size:%(small)spt; }
 .kpi.hot { border-color:#b42318; background:#fdecea; } .kpi.hot b { color:#b42318; }
+.cap.gpxext { margin:-8px 0 8px; }
 .kpis.supply { grid-template-columns:repeat(2,1fr); margin-bottom:4px; }
 .supply-notes { column-gap:20px; margin:2px 0; } .supply-notes li { break-inside:avoid; margin:1px 0; }
 table { border-collapse:collapse; width:100%%; font-size:%(table)spt; break-inside:avoid; margin:4px 0; }
@@ -564,6 +590,7 @@ def build_html(r: Dict[str, Any], b: Dict[str, Any], preset: str) -> str:
 
     if mode == "route":
         parts.append(kpis(r, b))
+        parts.append(gpx_ext_line(r))
         wps = r.get("waypoints") or [w for d in r.get("days", []) for w in d.get("waypoints", [])]
         parts.append(profile_svg(r, r.get("waypoints") or [], P))
         parts.append("<h2>降水</h2>")

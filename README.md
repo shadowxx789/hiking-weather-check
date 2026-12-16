@@ -132,6 +132,7 @@ python3 scripts/analyze_route.py route /path/to/multi_day.gpx \
 - Tracks are read as WGS-84 and checked against Open-Meteo's `/v1/elevation` DEM. If the track looks like GCJ-02 (the offset datum used by Chinese map apps), it is **not corrected automatically**: the agent first asks where the track came from, then whether to correct it, and only then reruns with `--coord gcj02`. The original file is never modified.
 - Tracks without `<ele>` get elevations from the DEM and are marked `ele_source: "dem_fallback"`.
 - If the GPX timestamps differ from your personal-pace estimate by more than 30%, the output sets `gpx_time_suspect`. Planned tracks exported from route-sharing apps often carry fake times.
+- If the GPX header `<extensions>` carries `ElevationGain` / `Distance` / `TimeUsed` (2bulu exports via GPSBabel do), they are read into `meta.gpx_extensions` and the report shows one small line comparing them with the script's numbers. The script smooths elevation over a 70 m distance window, so its gain can differ from 2bulu's `ElevationGain` by 3–4%. The script's own numbers are used everywhere; the file values never affect the verdict.
 - Common flags: `--style day_light|multi_hut|heavy_camp`, `--party solo|group|beginner`, `--pace` (override the pace factor), `--no-snow-pace` (disable snow slowdown), `--use-gpx-time`, `--pack-kg` (total pack weight for the supply estimate; defaults 6 / 9 / 15 kg).
 
 Main fields in the `route` output:
@@ -146,6 +147,7 @@ Main fields in the `route` output:
 | `waypoints` | Arrival time, median / worst case and risk flags per node; `precip_window_mm` is the total for arrival ±1 h |
 | `supply_plan` | Per-person water and food: per-day energy, litres, grams of trail food, camp amounts, totals with reserves, the basis used and reminders. `per_10kg_body` is the change in water (L) and food (g) per 10 kg of body weight; `planned_for_calibrate` holds the planned amounts that `calibrate --water-planned-l` / `--food-planned-g` expect |
 | `gear_checklist` / `gear_status` | Gear list, status against your inventory, and the verdict cap caused by required gaps |
+| `meta.gpx_extensions` | Totals written in the GPX file itself: `elevation_gain_m` (m), `distance_m` (m), `time_used_h` (h); `null` when missing or unreadable, `present: false` when none are found. Reference only |
 
 ### 2. Single point, compare days (`spot` mode)
 
