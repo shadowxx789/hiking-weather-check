@@ -447,6 +447,15 @@ def spot_precip_section(r: Dict[str, Any], notes: List[str], single: List[str]) 
     return out
 
 
+def _feels_cell(x: Dict[str, Any]) -> str:
+    """Worst feels-like for the nodes tables: heat index on hot windows, else the
+    coldest apparent temperature."""
+    hi = x.get("heat_index_c")
+    if hi is not None:
+        return "<b>%s°C</b><span class='sub'>热指数</span>" % hi
+    return "<b>%s°C</b>" % x.get("apparent_c")
+
+
 def nodes_table(waypoints: List[Dict[str, Any]]) -> str:
     out = ('<table class="nodes"><tr><th class="l">节点</th><th>到达</th><th>体感最坏</th>'
            '<th>阵风最坏</th><th>路面</th></tr>')
@@ -456,8 +465,8 @@ def nodes_table(waypoints: List[Dict[str, Any]]) -> str:
         road = "冻毛毛雨" if "FREEZING_PRECIP" in fl else ("暗冰" if "ICE_RISK" in fl else "—")
         eta = w.get("eta") or (w.get("eta_window", "")[:5])
         out += ("<tr><td class='l'><b>%s</b><span class='sub'>km %s · %s m</span></td><td>%s</td>"
-                "<td><b>%s°C</b></td><td>%s m/s</td><td class='%s'>%s</td></tr>") % (
-            e(short_where(w["label"])), w["km"], w["ele_m"], e(eta), x.get("apparent_c"), x.get("gust_ms"),
+                "<td>%s</td><td>%s m/s</td><td class='%s'>%s</td></tr>") % (
+            e(short_where(w["label"])), w["km"], w["ele_m"], e(eta), _feels_cell(x), x.get("gust_ms"),
             "fz" if road != "—" else "", road)
     out += "</table>"
     low = [short_where(w["label"]) for w in waypoints if w.get("model_agreement") == "LOW"]
@@ -472,8 +481,8 @@ def spot_table(r: Dict[str, Any]) -> str:
         for k, cn in (("morning", "上午"), ("afternoon", "午后")):
             s = d["segments"].get(k) or {}
             x = s.get("worst_case", {})
-            out += "<tr><td class='l'><b>%s</b><span class='sub'>%s %s</span></td><td>%s</td><td><b>%s°C</b></td><td>%s m/s</td><td>%s</td></tr>" % (
-                d["date"][5:], cn, s.get("window", ""), d["risk_level"], x.get("apparent_c"), x.get("gust_ms"),
+            out += "<tr><td class='l'><b>%s</b><span class='sub'>%s %s</span></td><td>%s</td><td>%s</td><td>%s m/s</td><td>%s</td></tr>" % (
+                d["date"][5:], cn, s.get("window", ""), d["risk_level"], _feels_cell(x), x.get("gust_ms"),
                 AGREE_CN.get(s.get("model_agreement"), ""))
     return out + "</table>"
 
@@ -523,8 +532,9 @@ def supply_section(r: Dict[str, Any], b: Dict[str, Any], cols: int = 1, compact:
             out += "</table>"
         elif days:
             d = days[0]
-            out += '<p class="cap">行进 %s h，约 %s L/h，参考气温 %s°C。</p>' % (
-                d["hours"], d.get("water_l_per_h"), d.get("temp_ref_c"))
+            out += '<p class="cap">行进 %s h，约 %s L/h，参考气温 %s°C%s。</p>' % (
+                d["hours"], d.get("water_l_per_h"), d.get("temp_ref_c"),
+                "（热指数 %s°C）" % d["heat_index_c"] if d.get("heat_index_c") is not None else "")
         if not ((len(days) > 1 or camp) and compact):
             out += '<p class="cap">%s</p>' % e(_supply_basis(sp))
         notes = list(sp.get("notes") or [])
@@ -535,8 +545,11 @@ def supply_section(r: Dict[str, Any], b: Dict[str, Any], cols: int = 1, compact:
         out += '<table class="nodes"><tr><th class="l">日期</th><th>参考气温</th><th>每人水</th><th>每人食物</th></tr>'
         for ds, s in rows:
             T = s.get("totals") or {}
-            out += "<tr><td class='l'>%s</td><td>%s°C</td><td>%s L</td><td>%s g</td></tr>" % (
-                ds[5:], s["days"][0].get("temp_ref_c"), T.get("water_l"), T.get("food_g"))
+            d0 = s["days"][0]
+            out += "<tr><td class='l'>%s</td><td>%s°C%s</td><td>%s L</td><td>%s g</td></tr>" % (
+                ds[5:], d0.get("temp_ref_c"),
+                "<span class='sub'>热指数 %s°C</span>" % d0["heat_index_c"] if d0.get("heat_index_c") is not None else "",
+                T.get("water_l"), T.get("food_g"))
         out += "</table>"
         out += '<p class="cap">%s</p>' % e(_supply_basis(rows[0][1]))
         notes = list(rows[0][1].get("notes") or [])

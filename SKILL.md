@@ -108,6 +108,7 @@ description: 户外徒步气象风控与装备决策：基于 GPX 轨迹或单�
 - **`spot` 模式**：按日期横向对比每日风险等级、上午/午后/夜间三段的关键指标、模型一致性与景观看点，并给出首选日期。
 - 若存在 `low_sample_fields`（如仅两家模型有值的 `visibility`、`freezing_level_height`），在表下用一句话注明「样本偏少」；若 `meta.ele_source == "dem_fallback"`，注明轨迹缺海拔已由 90 m DEM 补全。
 - `median/worst_case.precip_window_mm` 是到达该节点前后各 1 h 的累计降水（中位 / 最湿的一家），不是全天量。
+- 高温时看 `heat_index_c`（热指数，≥ 27°C 才有值）、`rh_pct`（相对湿度）、`shortwave_wm2`（日照）。PDF 节点表在热指数有值时用它代替体感最低温。
 
 #### 四、风险与时间卡点
 - 最差路段与核心风控 `flags`（依据 `references/risk_matrix.md`）。
@@ -115,6 +116,8 @@ description: 户外徒步气象风控与装备决策：基于 GPX 轨迹或单�
 - 配速：`snow_pace.applied` 时写明乘了多少；没乘时写「未计入积雪减速」。
 - 折返规则：到 `latest_turnaround` 还没过 `point_of_no_return.km` 就原路下撤。
 - 多模型分歧点（`model_agreement` 为 `MEDIUM`/`LOW` 的时段，或 `POST_MIDPOINT_SPREAD` 后半程分歧；超过 72h 预报必须标注「临行前 12h 复跑」）。
+- **高温**：`HEAT_STRESS` 时写最坏热指数和在哪个节点 / 时段；建议早出发、正午 11:00–15:00 避开暴露路段（依据 `references/layering_guide.md`「高温与高湿」）。热指数达到中暑红线时它在 `safety_override_alerts` 里，按硬安全护栏处理。
+- `UV_HIGH`（紫外线指数 ≥ 6）只有 GFS 一家给值，写成提醒「紫外线强（GFS），注意防晒」，不参与裁决，不要因此降级。
 - 如有 `scenery_info`（雾凇/云海/白化弱信号），作为 **INFO 景观看点**单列一句，注明不参与裁决（云海/白化须说明接口无云顶高度）。
 - **封山 / 防火期**：每份简报固定写一句「出发前确认是否封山、是否禁止用火」，放在本节最后一条（PDF 写进 brief `risks` 的最后一条；`risks` 已满 5 条时删掉一条不那么要紧的，不要删这句）。脚本拿不到封山和防火信息，这句话不能省，也不要改写成「已确认」。
 
@@ -126,7 +129,7 @@ description: 户外徒步气象风控与装备决策：基于 GPX 轨迹或单�
 - 多日：按 `days[]` 逐日列水和路粮；`camp` 非空时另列营地用水（L/晚）和正餐（g/晚）。
 - 注明估算依据：体重、负重。`body_weight_assumed` 或 `pack_assumed` 为真时写「按默认值估算」。
 - `notes` 照录（电解质、保温杯热水、≥ 3 L 时确认途中补水等）。
-- 你能补充的只有线路相关的事：途中水源或山庄（能补水就少背）、闷热暴晒（可建议多带 0.5–1 L）、何时吃（每 1–1.5 h 吃 150–250 kcal）。推测的水源要写「未确认」。
+- 你能补充的只有线路相关的事：途中水源或山庄（能补水就少背）、正午暴晒路段（建议在阴处歇、在那之前喝够；湿度和日晒已经算进饮水量，不要再额外加量）、何时吃（每 1–1.5 h 吃 150–250 kcal）。推测的水源要写「未确认」。
 - 水具容量已作为 `gear_checklist` 中的「水具」项进入装备核查，不要在补给节重复判 ✅ / ❌。
 - 补给不参与裁决，但单日饮水超过水具容量且途中无水源时，在风险节写一句。
 
@@ -210,9 +213,9 @@ description: 户外徒步气象风控与装备决策：基于 GPX 轨迹或单�
 
 - `scripts/analyze_route.py` —— 确定性计算引擎（Python 3.9+ 标准库，`route` / `spot` / `calibrate`）
 - `scripts/render_report.py` —— 把分析 JSON + brief 渲染成 PDF，含手机版 / A4 打印版两个预设（标准库 + 本机 Chrome headless；无 Chrome 时退回 Markdown）
-- `tests/` —— 离线单元测试（`test_supply.py` 补给估算与校准，`test_render.py` 报告辅助函数；`python3 -m unittest discover tests`）
+- `tests/` —— 离线单元测试（`test_supply.py` 补给估算与校准，`test_render.py` 报告辅助函数，`test_heat.py` 高温与湿度；`python3 -m unittest discover tests`）
 - `references/risk_matrix.md` —— 四层风控红绿灯标准、硬安全护栏与场景修正系数表
-- `references/layering_guide.md` —— 按温区、阵风（m/s）、降水/暗冰的分层穿衣策略
+- `references/layering_guide.md` —— 按温区（含 ≥ 25°C / 高湿）、阵风（m/s）、降水/暗冰的分层穿衣策略
 - `references/supply_guide.md` —— 按体重、负重、线路强度与气温估算饮水和食物的公式、系数与行后校准
 - `references/profile_template.md` —— 冷启动建档用的个人画像模板
 - `references/open-meteo-api.md` —— Open-Meteo 接口约定与实测注意事项

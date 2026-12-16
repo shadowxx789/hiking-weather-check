@@ -58,6 +58,29 @@ done
 - `cma_grapes_global`（中国气象局）、气压层 `temperature_850hPa` / `wind_speed_700hPa`、`past_days=2` 均可用。
 - 新增字段或模型前，先用一条 curl 拉 `forecast_days=1` 并打印每个键的非空计数，再写聚合代码。
 
+## 湿度、热指数与日照（阶段 2 实测）
+
+2026-12-16 用四模型探测了三亚（18.30, 109.50, 400 m）、黄山（1864 m）、香港（300 m）、达尔文与爱丽斯泉（南半球夏季）未来 3 天，逐字段数非空：
+
+| 字段 | ECMWF | GFS | ICON | CMA | 结论 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `uv_index` / `uv_index_clear_sky` / daily `uv_index_max` | null | 有 | null | null | **只有 GFS 有值**，只能作单模型提醒 |
+| `shortwave_radiation`（W/m²） | 有 | 有 | 有 | 有 | 四家都有，用来判日照强弱 |
+| `relative_humidity_2m` | 有 | 有 | 有 | 有 | 可直接取，但脚本不需要 |
+| `dew_point_2m`、`temperature_2m` | 有 | 有 | 有 | 有 | 已在请求里 |
+
+- **相对湿度**用已有的气温和露点按 Magnus 公式算（`relative_humidity_pct`），不多请求 `relative_humidity_2m`。三亚 72 h × 四家对照：和接口给的 `relative_humidity_2m` 最大差 0.6 个百分点。
+- **热指数**用 NWS 公式（Steadman 简式，均值 ≥ 80°F 时换 Rothfusz 回归并做低湿 / 高湿修正），按每家模型自己的气温和露点算，再取中位数和最坏值。对照 NWS 热指数表 5 个点，误差 ≤ 1°F。27°C 以下热指数没有意义，输出为 `null`。
+- 热指数假设在阴处、微风。阳光直射下体感可再高最多约 8°C，所以红线另外要求同一小时日照强（短波辐射中位数 ≥ 600 W/m²）。
+- 脚本把 `shortwave_radiation` 和 `uv_index` 加进了 `BASE_HOURLY_VARS`；缓存键带变量列表的哈希，旧缓存不会被误用。
+
+复现：
+
+```bash
+curl -s "https://api.open-meteo.com/v1/forecast?latitude=18.30&longitude=109.50&elevation=400&hourly=uv_index,shortwave_radiation,relative_humidity_2m,temperature_2m,dew_point_2m&models=ecmwf_ifs025,gfs_seamless,icon_seamless,cma_grapes_global&forecast_days=3&timezone=Asia%2FShanghai" \
+| python3 -c "import sys,json;h=json.load(sys.stdin)['hourly'];[print(k,sum(v is not None for v in h[k])) for k in sorted(h) if k!='time']"
+```
+
 ## 逐模型拆解
 
 `route` 输出的 `precip_timeline`（`spot` 为 `segments.*.precip`）已经按小时列出四家的降水、概率、降雪、天气码和相态，`single_model_alerts` 已写明单模型红线是哪家触发的。正常出报告不需要再翻缓存。
@@ -90,7 +113,7 @@ EOF
 
 ## 常用字段（实测均非 null）
 
-hourly：`temperature_2m` `apparent_temperature` `dew_point_2m` `precipitation` `precipitation_probability` `weather_code` `cloud_cover` `wind_speed_10m` `wind_gusts_10m` `wind_direction_10m` `visibility` `cape` `snowfall` `uv_index`
+hourly：`temperature_2m` `apparent_temperature` `dew_point_2m` `precipitation` `precipitation_probability` `weather_code` `cloud_cover` `wind_speed_10m` `wind_gusts_10m` `wind_direction_10m` `visibility` `cape` `snowfall` `shortwave_radiation`；`uv_index` 只有 GFS 有值（见上节）
 
 daily：`sunrise` `sunset` `daylight_duration` `precipitation_sum` `wind_speed_10m_max` `wind_gusts_10m_max` `temperature_2m_max` `temperature_2m_min`
 

@@ -55,6 +55,8 @@ BASE_HOURLY_VARS = [
     "visibility",
     "cape",
     "freezing_level_height",
+    "shortwave_radiation",   # all 4 models; sun exposure for heat red line and water
+    "uv_index",              # GFS only (ECMWF / ICON / CMA null, checked 2026-12-16)
 ]
 
 DAILY_VARS = [
@@ -103,6 +105,17 @@ PHASE_CN = {
 # calibrate after a snowy hike before treating them as personal values.
 SNOW_PACE_TIERS = [(20.0, 1.4), (10.0, 1.25), (5.0, 1.1)]
 
+# Heat stress (NWS heat index from temperature + dew point), see references/risk_matrix.md.
+# Provisional thresholds from the NWS categories; HI assumes shade, direct sun adds up to ~8 C.
+HEAT_WARN_HI_C = 32.0          # NWS "extreme caution": HEAT_STRESS flag (CAUTION)
+HEAT_SCENARIO_TIGHTEN_C = 3.0  # beginner / heavy_camp lower the warning line by this much
+HEAT_RED_HI_C = 41.0           # NWS "danger": red line when the same hour has strong sun
+HEAT_RED_ANY_HI_C = 54.0       # NWS "extreme danger": red line regardless of sun
+STRONG_SUN_WM2 = 600.0         # median shortwave radiation counted as strong sun
+HEAT_RED_MIN_HOURS = 2         # red line needs this many hours in the window, not one spike
+UV_HIGH_INDEX = 6.0            # WHO "high"; reminder only, never affects the verdict
+HEAT_INDEX_MIN_C = 27.0        # below this the heat index is not reported (formula range)
+
 # Supply (water / food) model. Provisional field estimates, see
 # references/supply_guide.md; users tune water_factor / food_factor after hikes.
 DEFAULT_BODY_WEIGHT_KG = 70.0
@@ -114,10 +127,13 @@ TRAIL_TERRAIN = 1.2            # mountain trail vs. paved road
 COLD_ENERGY_MULT = 1.1         # median feels-like <= 0 C: shivering / heavier clothing
 SPOT_KCAL_PER_KG_H = 5.5       # spot mode has no route: time-based estimate (~MET 6)
 WATER_ML_PER_KCAL = 1.2        # ~0.5 L/h for a moderate hike at 15-25 C
-# (min reference temp C, factor); below the last tier WATER_TEMP_COLD applies
-WATER_TEMP_TIERS = [(30.0, 1.6), (25.0, 1.3), (15.0, 1.0), (5.0, 0.75)]
+# (min reference temp C, factor); below the last tier WATER_TEMP_COLD applies.
+# The reference is max(temperature, heat index), so humid heat moves up a tier.
+WATER_TEMP_TIERS = [(35.0, 1.9), (30.0, 1.6), (25.0, 1.3), (15.0, 1.0), (5.0, 0.75)]
 WATER_TEMP_COLD = 0.6
 HIGH_ALT_WATER_MULT = 1.2      # > 3500 m: dry air, faster breathing
+SUN_WATER_MULT = 1.1           # strong sun (>= STRONG_SUN_WM2) and reference temp >= 20 C
+SUN_WATER_MIN_TEMP_C = 20.0
 FOOD_KCAL_PER_G = 4.0          # mixed trail food (bars, nuts, dried fruit, jerky)
 TRAIL_FOOD_FRACTION = 0.5      # eat ~half of what you burn while moving
 RESERVE_WATER_L = 0.5
@@ -176,6 +192,9 @@ GEAR_ALIASES = {
     "睡袋": [],
     "防潮垫": [],
     "炉具": [],
+    "遮阳帽": ["防晒帽", "宽檐帽", "渔夫帽"],
+    "防晒霜": ["防晒"],
+    "防晒衣": ["冰袖", "防晒袖套", "皮肤衣"],
 }
 INVENTORY_STATES = ("有", "暂无", "未写")
 
@@ -1041,13 +1060,16 @@ def _point_cache_key(
     levels: List[str],
     tz: str,
 ) -> str:
-    # Grid quantization: 0.05 deg (~5 km), 50 m elevation, today's date
+    # Grid quantization: 0.05 deg (~5 km), 50 m elevation, today's date.
+    # The variable-list hash keeps cached payloads from an older field set from being reused.
     glat = round(lat / 0.05) * 0.05
     glon = round(lon / 0.05) * 0.05
     gele = int(round(ele_m / 50.0) * 50)
     today_s = datetime.date.today().isoformat()
-    return "fc:%s:%.2f:%.2f:%d:d%d:%s:%s:%s" % (
+    vhash = hashlib.sha256(",".join(BASE_HOURLY_VARS).encode("utf-8")).hexdigest()[:6]
+    return "fc:%s:%s:%.2f:%.2f:%d:d%d:%s:%s:%s" % (
         today_s,
+        vhash,
         glat,
         glon,
         gele,
@@ -1142,6 +1164,24 @@ def relative_humidity_pct(temp_c: float, dew_c: float) -> float:
     num = math.exp((a * dew_c) / (b + dew_c))
     den = math.exp((a * temp_c) / (b + temp_c))
     return max(0.0, min(100.0, 100.0 * num / den))
+
+
+def heat_index_c(temp_c: float, rh_pct: float) -> float:
+    """NWS heat index in °C: the simple Steadman form first; when its average with
+    the air temperature reaches 80 °F, the Rothfusz regression with the NWS low / high
+    humidity adjustments. Assumes shade and light wind. Only meaningful from ~27 °C."""
+    t = temp_c * 9.0 / 5.0 + 32.0
+    rh = max(0.0, min(100.0, rh_pct))
+    hi = 0.5 * (t + 61.0 + (t - 68.0) * 1.2 + rh * 0.094)
+    if (hi + t) / 2.0 >= 80.0:
+        hi = (-42.379 + 2.04901523 * t + 10.14333127 * rh - 0.22475541 * t * rh
+              - 6.83783e-3 * t * t - 5.481717e-2 * rh * rh + 1.22874e-3 * t * t * rh
+              + 8.5282e-4 * t * rh * rh - 1.99e-6 * t * t * rh * rh)
+        if rh < 13.0 and 80.0 <= t <= 112.0:
+            hi -= ((13.0 - rh) / 4.0) * math.sqrt((17.0 - abs(t - 95.0)) / 17.0)
+        elif rh > 85.0 and 80.0 <= t <= 87.0:
+            hi += ((rh - 85.0) / 10.0) * ((87.0 - t) / 5.0)
+    return (hi - 32.0) * 5.0 / 9.0
 
 
 def estimate_lcl_m(temp_c: float, dew_c: float, ele_m: float) -> float:
@@ -1316,6 +1356,14 @@ def evaluate_window(
     med_low_clouds: List[float] = []
     med_winds: List[float] = []
     med_dews: List[float] = []
+    med_his: List[float] = []      # per-hour median heat index
+    med_rhs: List[float] = []
+    med_sws: List[float] = []      # per-hour median shortwave radiation
+    worst_hi: Optional[float] = None
+    uv_max: Optional[float] = None
+    uv_models: set = set()
+    heat_red_hit: Optional[Tuple[float, Optional[float]]] = None  # (HI, shortwave) of the worst red hour
+    heat_red_hours = 0
 
     worst_apparent: Optional[float] = None
     worst_gust: Optional[float] = None
@@ -1401,6 +1449,39 @@ def evaluate_window(
 
         if dews:
             med_dews.append(statistics.median(dews))
+
+        # Heat index per model (that model's own temperature and dew point)
+        his_h: List[float] = []
+        rhs_h: List[float] = []
+        for m in models:
+            tm = _series_val(hourly, "temperature_2m", m, i)
+            tdm = _series_val(hourly, "dew_point_2m", m, i)
+            if tm is not None and tdm is not None:
+                rhm = relative_humidity_pct(tm, tdm)
+                rhs_h.append(rhm)
+                his_h.append(heat_index_c(tm, rhm))
+        sws_h = [v for v in (_series_val(hourly, "shortwave_radiation", m, i) for m in models) if v is not None]
+        med_sw_h = statistics.median(sws_h) if sws_h else None
+        if med_sw_h is not None:
+            med_sws.append(med_sw_h)
+        if his_h:
+            med_his.append(statistics.median(his_h))
+            med_rhs.append(statistics.median(rhs_h))
+            hi_h = max(his_h)
+            if worst_hi is None or hi_h > worst_hi:
+                worst_hi = hi_h
+            red = hi_h >= HEAT_RED_ANY_HI_C or (
+                hi_h >= HEAT_RED_HI_C and med_sw_h is not None and med_sw_h >= STRONG_SUN_WM2)
+            if red:
+                heat_red_hours += 1
+                if heat_red_hit is None or hi_h > heat_red_hit[0]:
+                    heat_red_hit = (hi_h, med_sw_h)
+        for m in models:
+            uvm = _series_val(hourly, "uv_index", m, i)
+            if uvm is not None:
+                uv_models.add(MODEL_SHORT.get(m, m))
+                if uv_max is None or uvm > uv_max:
+                    uv_max = uvm
 
         if gusts:
             med_g = statistics.median(gusts)
@@ -1603,6 +1684,24 @@ def evaluate_window(
         elif worst_apparent <= cold_warn_th:
             flags.append("COLD_BELOW_COMFORT")
 
+    # 3b. Heat stress (heat index; temperature / dew point come from all models,
+    # so the worst-case rule applies). The red line needs strong sun in the same hour.
+    heat_warn_th = HEAT_WARN_HI_C
+    if party == "beginner" or style == "heavy_camp":
+        heat_warn_th -= HEAT_SCENARIO_TIGHTEN_C
+    if heat_red_hit is not None and heat_red_hours >= HEAT_RED_MIN_HOURS:
+        flags.append("HEAT_STRESS")
+        hi_v, sw_v = heat_red_hit
+        override_alerts.append(
+            "%s热指数最高 %.1f°C%s，持续 %d h——中暑红线，避开该时段或改期。"
+            % (prefix, hi_v, "且日照强（短波辐射 %.0f W/m²）" % sw_v if sw_v is not None and hi_v < HEAT_RED_ANY_HI_C else "",
+               heat_red_hours)
+        )
+    elif worst_hi is not None and worst_hi >= heat_warn_th:
+        flags.append("HEAT_STRESS")
+    if uv_max is not None and uv_max >= UV_HIGH_INDEX:
+        flags.append("UV_HIGH")
+
     # 4. Visibility & Whiteout
     if worst_vis is not None:
         if worst_vis < 200.0:
@@ -1672,9 +1771,13 @@ def evaluate_window(
         "gust_ms": round(max(med_gusts), 1) if med_gusts else None,
         "precip_window_mm": round(med_precip_total, 1),
         "low_cloud_pct": round(max(med_low_clouds)) if med_low_clouds else None,
+        "heat_index_c": round(max(med_his), 1) if med_his and max(med_his) >= HEAT_INDEX_MIN_C else None,
+        "rh_pct": round(statistics.median(med_rhs)) if med_rhs else None,
+        "shortwave_wm2": round(max(med_sws)) if med_sws else None,
     }
     worst_obj = {
         "apparent_c": round(worst_apparent, 1) if worst_apparent is not None else None,
+        "heat_index_c": round(worst_hi, 1) if worst_hi is not None and worst_hi >= HEAT_INDEX_MIN_C else None,
         "gust_ms": round(worst_gust, 1) if worst_gust is not None else None,
         "precip_window_mm": round(worst_precip_total, 1),
         "upper_wind_ms": round(worst_upper_wind, 1) if worst_upper_wind is not None else None,
@@ -1690,6 +1793,8 @@ def evaluate_window(
     }
     if single_model_notes:
         res["single_model_alerts"] = single_model_notes
+    if uv_max is not None:
+        res["uv"] = {"max": round(uv_max, 1), "models": sorted(uv_models)}
     if freezing_precip_events:
         res["freezing_precip"] = freezing_precip_events
     if low_sample_fields:
@@ -1701,7 +1806,7 @@ def evaluate_window(
 
 def _copy_ev_extras(ev: Dict[str, Any], entry: Dict[str, Any]) -> None:
     """Carry optional evaluate_window outputs into a waypoint / segment record."""
-    for k in ("single_model_alerts", "freezing_precip"):
+    for k in ("single_model_alerts", "freezing_precip", "uv"):
         if ev.get(k):
             entry[k] = ev[k]
 
@@ -2354,6 +2459,12 @@ def build_gear_checklist(
         if p is not None:
             max_precip = max(max_precip, float(p))
 
+    max_med_temp: Optional[float] = None
+    for w in windows:
+        t = (w.get("median") or {}).get("temp_c")
+        if t is not None and (max_med_temp is None or t > max_med_temp):
+            max_med_temp = float(t)
+
     items: List[Dict[str, str]] = []
     has_poles = False
 
@@ -2448,6 +2559,25 @@ def build_gear_checklist(
         )
     elif min_app is not None and min_app <= 5.0:
         add("保暖手套", "clothing", "RECOMMENDED", "最坏体感 %.1f°C" % min_app, ["普通手套"])
+
+    # 2c. Heat and sun (phase 2): HEAT_STRESS makes it REQUIRED, UV_HIGH / warm days recommend it
+    heat = "HEAT_STRESS" in all_flags
+    uv_high = "UV_HIGH" in all_flags
+    if heat or uv_high or (max_med_temp is not None and max_med_temp >= 25.0):
+        triggers = []
+        if heat:
+            triggers.append("热指数高（HEAT_STRESS）")
+        if uv_high:
+            triggers.append("紫外线指数 ≥ %g" % UV_HIGH_INDEX)
+        if max_med_temp is not None and max_med_temp >= 25.0:
+            triggers.append("中位气温 %.1f°C" % max_med_temp)
+        add(
+            "遮阳帽 + 防晒霜 + 冰袖/防晒衣" + (" + 墨镜" if uv_high else ""),
+            "clothing",
+            "REQUIRED" if heat else "RECOMMENDED",
+            "%s，暴晒路段防晒伤、减少出汗失水" % "、".join(triggers),
+            ["遮阳帽", "防晒霜", "防晒衣"] + (["墨镜"] if uv_high else []),
+        )
 
     if max_gust >= 13.9 or "EXTREME_WIND" in all_flags:
         add(
@@ -2751,6 +2881,8 @@ def supply_day_stats(
     """Collect what the supply model needs for one hiking day from evaluated windows."""
     temps = [w["median"]["temp_c"] for w in windows if (w.get("median") or {}).get("temp_c") is not None]
     apps = [w["median"]["apparent_c"] for w in windows if (w.get("median") or {}).get("apparent_c") is not None]
+    his = [w["median"]["heat_index_c"] for w in windows if (w.get("median") or {}).get("heat_index_c") is not None]
+    sws = [w["median"]["shortwave_wm2"] for w in windows if (w.get("median") or {}).get("shortwave_wm2") is not None]
     return {
         "day": day,
         "hours": hours,
@@ -2760,6 +2892,8 @@ def supply_day_stats(
         "temp_ref_c": max(temps) if temps else None,
         "min_temp_c": min(temps) if temps else None,
         "min_apparent_c": min(apps) if apps else None,
+        "heat_index_c": max(his) if his else None,
+        "max_shortwave_wm2": max(sws) if sws else None,
     }
 
 
@@ -2778,7 +2912,9 @@ def build_supply_plan(
     companions can scale the amounts to their own weight.
       energy = (body + pack) x (0.6/km + 1.0/100 m up + 0.3/100 m down) x 1.2 terrain
                + body x 1.0 kcal/kg/h resting      (x1.1 when median feels-like <= 0 C)
-      water  = energy x 1.2 ml/kcal x temp factor x water_factor (+0.5 L reserve once)
+      water  = energy x 1.2 ml/kcal x temp factor x sun factor x water_factor (+0.5 L reserve once)
+               temp factor uses max(temperature, heat index): humid heat moves up a tier;
+               sun factor 1.1 when median shortwave >= 600 W/m2 and temperature >= 20 C
       food   = energy x 0.5 x food_factor (+400 kcal reserve once), 4 kcal/g
     Without distance (spot --hours) energy = (body + pack) x 5.5 kcal/kg/h.
     """
@@ -2798,6 +2934,8 @@ def build_supply_plan(
     d_trail_kcal_per_kg = 0.0
     any_cold = False
     hot = False
+    strong_sun = False
+    humid_up = False
     for d in days:
         h = max(0.0, float(d.get("hours") or 0.0))
         if d.get("distance_km") is not None:
@@ -2816,8 +2954,18 @@ def build_supply_plan(
             energy *= COLD_ENERGY_MULT
             d_energy *= COLD_ENERGY_MULT
         tref = d.get("temp_ref_c")
-        tf = _water_temp_factor(tref)
-        water_per_kcal = WATER_ML_PER_KCAL / 1000.0 * tf * wf * (HIGH_ALT_WATER_MULT if high_altitude else 1.0)
+        hi = d.get("heat_index_c")
+        heat_ref = max(tref, hi) if (tref is not None and hi is not None) else tref
+        tf = _water_temp_factor(heat_ref)
+        sw = d.get("max_shortwave_wm2")
+        sun = SUN_WATER_MULT if (sw is not None and sw >= STRONG_SUN_WM2 and tref is not None
+                                 and tref >= SUN_WATER_MIN_TEMP_C) else 1.0
+        if sun > 1.0:
+            strong_sun = True
+        if hi is not None and tref is not None and _water_temp_factor(hi) > _water_temp_factor(tref):
+            humid_up = True
+        water_per_kcal = (WATER_ML_PER_KCAL / 1000.0 * tf * sun * wf
+                          * (HIGH_ALT_WATER_MULT if high_altitude else 1.0))
         water_l = energy * water_per_kcal
         trail_kcal = energy * TRAIL_FOOD_FRACTION * ff
         tot_water += water_l
@@ -2826,14 +2974,16 @@ def build_supply_plan(
         d_trail_kcal_per_kg += d_energy * TRAIL_FOOD_FRACTION * ff
         if (d.get("min_temp_c") is not None and d["min_temp_c"] <= 0.0) or (app is not None and app <= -5.0):
             any_cold = True
-        if tref is not None and tref >= 25.0:
+        if heat_ref is not None and heat_ref >= 25.0:
             hot = True
         day_out.append({
             "day": d.get("day", len(day_out) + 1),
             "hours": round(h, 1),
             "energy_kcal": int(round(energy, -1)),
             "temp_ref_c": tref,
+            "heat_index_c": hi,
             "water_temp_factor": tf,
+            "water_sun_factor": sun,
             "water_l": round(water_l, 1),
             "water_l_per_h": round(water_l / h, 2) if h > 0 else None,
             "trail_food_kcal": int(round(trail_kcal, -1)),
@@ -2885,13 +3035,17 @@ def build_supply_plan(
     if camp_obj:
         notes.append("营地做饭和热饮另需约 %.1f L/晚；营地无水源时要额外背上" % CAMP_WATER_L_PER_NIGHT)
     if hot:
-        notes.append("参考气温 ≥25°C，每 1 L 水配一份电解质，少量多次喝")
+        notes.append("参考气温或热指数 ≥25°C，每 1 L 水配一份电解质，少量多次喝")
     elif electrolytes:
         notes.append("行进 ≥4 h，带电解质片或盐丸，防抽筋")
     if any_cold:
         notes.append("低温：至少 0.5 L 装保温杯热水；软水袋吸管易冻，换硬水壶或加保温套")
     if high_altitude:
         notes.append("海拔 >3500 m 空气干、呼吸快，饮水已上调 20%")
+    if humid_up:
+        notes.append("闷热：热指数高于气温，饮水按热指数提了一档")
+    if strong_sun:
+        notes.append("日照强，饮水已上调 10%；正午暴晒路段多歇、在阴处喝")
 
     return {
         "body_weight_kg": body,
@@ -2914,7 +3068,7 @@ def build_supply_plan(
         "electrolytes": electrolytes,
         "hot_drink": any_cold,
         "notes": notes,
-        "model": "暂定经验估算（见 references/supply_guide.md），未计湿度与日晒；行后用 water_factor / food_factor 校准",
+        "model": "暂定经验估算（见 references/supply_guide.md），已计湿度（热指数）与日晒；行后用 water_factor / food_factor 校准",
     }
 
 
@@ -3589,6 +3743,7 @@ def _risk_level_from_day(override_alerts: List[str], flags: List[str]) -> str:
         "LOW_VISIBILITY_SINGLE_MODEL",
         "CONVECTIVE_SINGLE_MODEL",
         "FREEZING_PRECIP",
+        "HEAT_STRESS",
     }
     if any(f in caution_flags for f in flags):
         return "CAUTION"

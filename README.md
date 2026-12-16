@@ -40,11 +40,12 @@ The agent clones the repo, runs the self-checks and checks your environment. The
 2. **No third-party dependencies.** The computation is pure Python 3.9+ standard library: no `pip install`, no API key. PDF rendering uses a locally installed Chrome/Chromium and falls back to Markdown without one.
 3. **Four models plus upper air.** One HTTP GET fetches `ecmwf_ifs025`, `gfs_seamless`, `icon_seamless` and `cma_grapes_global`, adds `850hPa` / `700hPa` / `600hPa` wind and temperature based on the route's highest point, and includes `past_days=2` to judge ice, snow cover and mud.
 4. **Precipitation broken down by model.** Each hour lists every model's amount, probability, snowfall and phase, matched to where you'll be on the route at that hour. The summary reads like "afternoon: 1 of 4 models reports light snow, GFS 2.7 mm total, ECMWF / ICON 0". Freezing drizzle and freezing rain are flagged separately with the model and hour.
-5. **Hard safety alerts can't be overridden.** Personal settings can only tighten thresholds. They can't silence fatal-level alerts: thunderstorms, extreme gusts, severe wet-cold hypothermia, visibility < 200 m, flash-flood rainfall, extreme camp nights. For fields only two models provide (visibility, CAPE, freezing level), a single model crossing the line becomes a yellow warning that names the model; it takes two models to trigger a red alert.
-6. **Snow cover slows the ETA.** Pace is slowed in tiers based on snowfall in the 48 h before the trip, and the latest turnaround is recalculated. `--no-snow-pace` turns this off.
-7. **Gear checked against what you actually own.** Each item in `profile.md` is marked 有 (have) / 暂无 (don't have) / 未写 (not recorded), and the script turns that into ✅ / ⚠️ / ❌. If a required item is "don't have", the verdict is capped at `CAUTION`. On snowy or windy days, gloves and the first-aid kit are listed on their own.
-8. **Water and food sized to you and the route.** Body weight + pack, distance, gain and loss, hours on the move and temperature give litres of water and grams of trail food (per day on multi-day trips, plus camp water and meals), with reminders for electrolytes, a hot-water flask and refilling on the way. Bottle / bladder capacity is checked as the "水具" gear item. All amounts are per person, for your own body weight; on group trips the brief adds how much to add or subtract per 10 kg so companions can scale to their own weight. Without a body weight in `profile.md`, 70 kg is assumed and the brief says so.
-9. **Multi-day trips and post-hike calibration.** Multi-day routes are split by `--camps` > GPX `<wpt>` camp markers > `--max-day-hours`, and each camp night (20:00–07:00) is evaluated separately. A recorded track recalibrates `pace_factor` with exponential smoothing.
+5. **Hard safety alerts can't be overridden.** Personal settings can only tighten thresholds. They can't silence fatal-level alerts: thunderstorms, extreme gusts, severe wet-cold hypothermia, heat stroke (heat index ≥ 41°C in strong sun for ≥ 2 h), visibility < 200 m, flash-flood rainfall, extreme camp nights. For fields only two models provide (visibility, CAPE, freezing level), a single model crossing the line becomes a yellow warning that names the model; it takes two models to trigger a red alert.
+6. **Heat and humidity.** The heat index is computed from each model's temperature and dew point. `HEAT_STRESS` (heat index ≥ 32°C) makes the verdict at least `CAUTION` and makes sun protection required; UV index ≥ 6 (`UV_HIGH`, GFS only) is a reminder that doesn't affect the verdict.
+7. **Snow cover slows the ETA.** Pace is slowed in tiers based on snowfall in the 48 h before the trip, and the latest turnaround is recalculated. `--no-snow-pace` turns this off.
+8. **Gear checked against what you actually own.** Each item in `profile.md` is marked 有 (have) / 暂无 (don't have) / 未写 (not recorded), and the script turns that into ✅ / ⚠️ / ❌. If a required item is "don't have", the verdict is capped at `CAUTION`. On snowy or windy days, gloves and the first-aid kit are listed on their own.
+9. **Water and food sized to you and the route.** Body weight + pack, distance, gain and loss, hours on the move, temperature, humidity (via the heat index) and sun give litres of water and grams of trail food (per day on multi-day trips, plus camp water and meals), with reminders for electrolytes, a hot-water flask and refilling on the way. Bottle / bladder capacity is checked as the "水具" gear item. All amounts are per person, for your own body weight; on group trips the brief adds how much to add or subtract per 10 kg so companions can scale to their own weight. Without a body weight in `profile.md`, 70 kg is assumed and the brief says so.
+10. **Multi-day trips and post-hike calibration.** Multi-day routes are split by `--camps` > GPX `<wpt>` camp markers > `--max-day-hours`, and each camp night (20:00–07:00) is evaluated separately. A recorded track recalibrates `pace_factor` with exponential smoothing.
 
 ---
 
@@ -81,7 +82,8 @@ hiking-weather-check/
 │   └── render_report.py          # Analysis JSON + brief → PDF, mobile / A4 presets (needs local Chrome/Chromium)
 ├── tests/
 │   ├── test_supply.py            # Offline unit tests for the supply model and supply calibration
-│   └── test_render.py            # Offline unit tests for report helpers
+│   ├── test_render.py            # Offline unit tests for report helpers
+│   └── test_heat.py              # Offline tests for heat index, heat flags, humidity / sun water and sun gear
 └── references/
     ├── risk_matrix.md            # Traffic-light rules, hard alerts, single-model rule, snow pace, scenario factors
     ├── layering_guide.md         # Layering strategy and gear-check rules
@@ -145,7 +147,7 @@ Main fields in the `route` output:
 | `route_summary` | Distance, gain, estimated hours, ETA, daylight margin, `point_of_no_return` (turnaround point and latest time), `snow_pace` |
 | `past_48h_ground` | Precipitation, snowfall, minimum temperature and surface flags for the 48 h before; `is_forecast` means it's mostly forecast |
 | `precip_timeline` | Hourly per-model precipitation from 06:00 to sunset on the trip day, with position, phase and a summary sentence |
-| `waypoints` | Arrival time, median / worst case and risk flags per node; `precip_window_mm` is the total for arrival ±1 h |
+| `waypoints` | Arrival time, median / worst case and risk flags per node; `precip_window_mm` is the total for arrival ±1 h; `heat_index_c` (only from 27°C), `rh_pct`, `shortwave_wm2`; `uv` (GFS only) |
 | `supply_plan` | Per-person water and food: per-day energy, litres, grams of trail food, camp amounts, totals with reserves, the basis used and reminders. `per_10kg_body` is the change in water (L) and food (g) per 10 kg of body weight; `planned_for_calibrate` holds the planned amounts that `calibrate --water-planned-l` / `--food-planned-g` expect |
 | `gear_checklist` / `gear_status` | Gear list, status against your inventory, and the verdict cap caused by required gaps |
 | `meta.gpx_extensions` | Totals written in the GPX file itself: `elevation_gain_m` (m), `distance_m` (m), `time_used_h` (h); `null` when missing or unreadable, `present: false` when none are found. Reference only |
@@ -269,7 +271,8 @@ The skill follows the Agent Skills open standard (`agentskills.io`), uses only t
 - Model grids are coarse (ECMWF about 9 km, GFS about 13 km), so valley eddies, lee vortices and other terrain effects aren't captured. In `spot` mode, give the measured summit elevation whenever you can.
 - The snow pace tiers (5–10 cm ×1.1, 10–20 cm ×1.25, ≥20 cm ×1.4) are provisional and haven't been calibrated against recorded snow hikes yet. The agent asks whether you accept them the first time they apply.
 - "GFS often reports low visibility on wet days" is an observation from a few runs, not checked against observations. The single-model rule is based on the fact that only two models report those fields, not on this observation.
-- The water and food coefficients are provisional rules of thumb. They ignore humidity and sun exposure and aren't calibrated to you until you report actual consumption after a hike.
+- The water and food coefficients are provisional rules of thumb, including the humidity (heat index) and sun factors. They aren't calibrated to you until you report actual consumption after a hike.
+- The heat thresholds (32 / 41 / 54°C heat index) follow the NWS heat index categories and haven't been checked against hikes. UV index comes from GFS only.
 - PDF output needs a local Chrome/Chromium; without one you get a Markdown brief.
 - Data: [Open-Meteo](https://open-meteo.com/) (CC-BY 4.0, no key; follow their daily limits for non-commercial use).
 - This is decision support only. **It does not replace official weather warnings (typhoon, rainstorm, lightning and wind warnings take priority over this tool), a professional guide, or what you see on the ground.**

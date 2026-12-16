@@ -34,6 +34,7 @@
 | **强失温叠加** | 气温 $0\text{–}10^\circ\text{C}$ 同时降水 $\ge 1.5\text{ mm/h}$ 且阵风 $\ge 12.0\text{ m/s}$；或最坏体感 $\le -15^\circ\text{C}$（$> 3500\text{ m}$ 为 $\le -12^\circ\text{C}$） | 湿冷大风与极寒是山地失温主因 |
 | **导航物理失效** | 能见度 $< 200\text{ m}$（单模型规则见下） | 离线轨迹无法替代脚下地形与断崖辨识 |
 | **暴雨山洪** | 行程窗口最坏累计降水 $\ge 40\text{ mm}$ | 溪流暴涨、塌方与失温三重叠加 |
+| **中暑** | 同一窗口内至少 2 h 满足：热指数 $\ge 41^\circ\text{C}$ 且短波辐射中位数 $\ge 600\text{ W/m}^2$（日照强）；或热指数 $\ge 54^\circ\text{C}$（不论日照） | NWS「危险」档叠加暴晒，持续行进极易热衰竭、热射病 |
 | **营地夜间极端** | `heavy_camp` 营地 20:00–07:00 最低温 $\le -15^\circ\text{C}$，或阵风 $\ge 15.0\text{ m/s}$，或降雪 $\ge 10\text{ cm}$ | 超出常规三季重装帐篷与睡袋安全边界 |
 
 ---
@@ -63,11 +64,20 @@
 | `LOW_VISIBILITY_SINGLE_MODEL` | 能见度 $< 200\text{ m}$ 但只有 1 家有值模型越线（见上） | 黄灯；报告注明单模型 + 另一家读数，导航三件套齐备 |
 | `CONVECTIVE_SINGLE_MODEL` | `CAPE >= 800 J/kg` 且降水 $\ge 0.5\text{ mm/h}$ 只有 1 家越线、且该字段有值 $\le 2$ 家 | 黄灯；避开午后暴露山脊 |
 | `FREEZING_PRECIP` | 任一模型 WMO 天气码 56/57（冻毛毛雨）或 66/67（冻雨）；同时计入 `ICE_RISK` | 窗口里 `freezing_precip` 列出哪家、几点；进入该路段**之前**穿好冰爪 |
+| `HEAT_STRESS` | 最坏热指数 $\ge 32^\circ\text{C}$（NWS「极度注意」）；`beginner` 或 `heavy_camp` 收紧到 $\ge 29^\circ\text{C}$。达到中暑红线时同时写入 `safety_override_alerts` | 早出发、避开正午暴露路段、多歇在阴处；遮阳帽 + 防晒衣升为 `REQUIRED`，饮水按热指数提档 |
+| `UV_HIGH` | 紫外线指数 $\ge 6$（WHO「高」）。只有 GFS 给值 | **只作提醒，不参与裁决**；防晒装备列为 `RECOMMENDED` |
 | `MODERATE_PRECIP` | 窗口最坏累计降水（`precip_window_mm`）$\ge 15\text{ mm}$ | 雨裤 + 防雨罩 + 涉水段评估 |
 | `LOW_MODEL_AGREEMENT` | 模型一致性 `LOW`（气温跨度 $\ge 5^\circ\text{C}$、阵风跨度 $\ge 6\text{ m/s}$、降水概率跨度 $\ge 40\%$ 或降水量跨度 $\ge 5\text{ mm}$） | 预报不确定性高，临行前 12 小时必须复跑 |
 | `POST_MIDPOINT_SPREAD` | `loop` 或 `traverse` 后半程模型一致性为 `MEDIUM` 或 `LOW` | 严格执行折返临界点检查，切勿赌后半程转好 |
 
 ---
+
+### 高温阈值的依据
+
+- 热指数（`heat_index_c`）按每家模型的气温和露点用 NWS 公式算，四家都有值，所以照常用最坏值，不走单模型规则。$27^\circ\text{C}$ 以下不输出。
+- 32 / 41 / 54°C 取自 NWS 热指数分档（极度注意 / 危险 / 极度危险），是暂定值，没有用个人实测校准。
+- 热指数默认在阴处，暴晒时体感最多再高约 8°C。所以 41°C 红线要求日照强且持续 ≥ 2 h，不让一个小时的峰值或阴天直接判 `NO-GO`。
+- `UV_HIGH` 只有 GFS 一家，按单模型字段处理：只提醒，不进裁决。
 
 ## 五、场景修正系数表（`trip_context`）
 
@@ -75,10 +85,10 @@
 | :--- | :--- | :--- | :--- |
 | **负重与住宿** (`style`) | `day_light` | $\times 1.00$ | 基线 |
 | | `multi_hut` | $\times 1.15$ | 基线 |
-| | `heavy_camp` | $\times 1.25$ | 阵风预警线收紧 $2.5\text{ m/s}$；硬红线阵风降至 $17.2\text{ m/s}$；强制拉取营地夜间（20:00–07:00）低温/阵风/降雪 |
+| | `heavy_camp` | $\times 1.25$ | 阵风预警线收紧 $2.5\text{ m/s}$；硬红线阵风降至 $17.2\text{ m/s}$；强制拉取营地夜间（20:00–07:00）低温/阵风/降雪；`HEAT_STRESS` 预警线收紧 $3^\circ\text{C}$ |
 | **队伍构成** (`party`) | `group` | $\times 1.00$ | 基线 |
 | | `solo` | $\times 1.00$ | 日落安全缓冲 $+30\text{ min}$；暗冰与白化阈值收紧 |
-| | `beginner` | $\times 1.30$ | 阵风预警线收紧 $2.0\text{ m/s}$；低温预警线收紧 $+3^\circ\text{C}$ |
+| | `beginner` | $\times 1.30$ | 阵风预警线收紧 $2.0\text{ m/s}$；低温预警线收紧 $+3^\circ\text{C}$；`HEAT_STRESS` 预警线收紧 $3^\circ\text{C}$ |
 | **路线拓扑** (`topology`) | `out_and_back` | — | 以最高点作为折返参考 |
 | | `loop` / `traverse` | — | 标记约 60% 里程处为折返临界点（PNR）；后半程模型分歧加严 |
 | **海拔层级** (`high_altitude`) | $\le 3500\text{ m}$ | $\times 1.00$ | `< 2000 m` 附 `850hPa`；`2000–3500 m` 附 `700hPa` |
