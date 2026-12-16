@@ -495,6 +495,30 @@ def _supply_basis(sp: Dict[str, Any]) -> str:
         if (sp.get("water_factor"), sp.get("food_factor")) != (1.0, 1.0) else "")
 
 
+def eat_line(sp: Dict[str, Any], compact: bool = False) -> str:
+    """One line for supply_plan.eat_schedule: '进食：08:48 km 1.5 · 12:48 起风尖 … 每次约 300 kcal（70 g）'.
+    compact (A4) drops the km of stops that are not at a key node."""
+    sched = sp.get("eat_schedule") or []
+    if not sched:
+        return ""
+    multi = len({x.get("day") for x in sched}) > 1
+    stops = []
+    for x in sched:
+        where = x.get("where", "")
+        if x.get("at_node"):
+            place = re.sub(r"（[^）]*）", "", where)
+        elif compact:
+            place = ""
+        else:
+            place = "km %s" % x["km"] if x.get("km") is not None else short_where(where)
+        stops.append(("%s%s %s" % ("D%s " % x["day"] if multi else "", x["time"], place)).strip())
+    kcals = sorted({x["kcal"] for x in sched})
+    grams = sorted({x["food_g"] for x in sched})
+    amount = ("每次约 %s kcal（%s g）" % (kcals[0], grams[0]) if len(kcals) == 1 else
+              "每次约 %s–%s kcal" % (kcals[0], kcals[-1]))
+    return "进食：%s，%s" % (" · ".join(stops), amount)
+
+
 def supply_section(r: Dict[str, Any], b: Dict[str, Any], cols: int = 1, compact: bool = False) -> str:
     """Water / food plan from supply_plan (route) or days[].supply_plan (spot --hours)."""
     sp = r.get("supply_plan")
@@ -502,16 +526,19 @@ def supply_section(r: Dict[str, Any], b: Dict[str, Any], cols: int = 1, compact:
     if sp:
         T = sp.get("totals") or {}
         water_k = "每人饮水（全程行进）" if len(sp.get("days") or []) > 1 else "每人饮水（行进）"
+        reasons = sp.get("reserve_reasons") or []
+        why = "，%s上调" % "、".join(reasons) if reasons else ""
         if compact:  # A4: one line instead of two KPI boxes, keeps the brief within 2 pages
-            out += '<p class="lead">%s %s L（含余量 %s L）· 食物 %s g（约 %s kcal，含应急 %s kcal）</p>' % (
+            out += '<p class="lead">%s %s L（含余量 %s L）· 食物 %s g（约 %s kcal，含应急 %s kcal）%s</p>' % (
                 water_k, T.get("water_l"), T.get("reserve_water_l"),
-                T.get("food_g"), T.get("food_kcal"), T.get("reserve_food_kcal"))
+                T.get("food_g"), T.get("food_kcal"), T.get("reserve_food_kcal"),
+                e("· 余量按%s" % "、".join(reasons) + "上调") if reasons else "")
         else:
             out += '<div class="kpis supply">'
-            out += '<div class="kpi"><span class="k">%s</span><b>%s L</b><span class="sub">含余量 %s L</span></div>' % (
-                water_k, T.get("water_l"), T.get("reserve_water_l"))
-            out += '<div class="kpi"><span class="k">每人食物</span><b>%s g</b><span class="sub">约 %s kcal，含应急 %s kcal</span></div>' % (
-                T.get("food_g"), T.get("food_kcal"), T.get("reserve_food_kcal"))
+            out += '<div class="kpi"><span class="k">%s</span><b>%s L</b><span class="sub">含余量 %s L%s</span></div>' % (
+                water_k, T.get("water_l"), T.get("reserve_water_l"), e(why))
+            out += '<div class="kpi"><span class="k">每人食物</span><b>%s g</b><span class="sub">约 %s kcal，含应急 %s kcal%s</span></div>' % (
+                T.get("food_g"), T.get("food_kcal"), T.get("reserve_food_kcal"), e(why))
             out += "</div>"
         days = sp.get("days") or []
         camp = sp.get("camp")
@@ -532,11 +559,22 @@ def supply_section(r: Dict[str, Any], b: Dict[str, Any], cols: int = 1, compact:
             out += "</table>"
         elif days:
             d = days[0]
-            out += '<p class="cap">行进 %s h，约 %s L/h，参考气温 %s°C%s。</p>' % (
+            per_h = "行进 %s h，约 %s L/h，参考气温 %s°C%s。" % (
                 d["hours"], d.get("water_l_per_h"), d.get("temp_ref_c"),
                 "（热指数 %s°C）" % d["heat_index_c"] if d.get("heat_index_c") is not None else "")
-        if not ((len(days) > 1 or camp) and compact):
+            if compact:  # A4: per-hour line and basis share one paragraph
+                out += '<p class="cap">%s%s</p>' % (e(per_h), e(_supply_basis(sp)))
+            else:
+                out += '<p class="cap">%s</p>' % e(per_h)
+        if not compact:
             out += '<p class="cap">%s</p>' % e(_supply_basis(sp))
+        plan_lines = ["补水：%s" % t for t in ((sp.get("refill") or {}).get("text") or [])]
+        if eat_line(sp, compact):
+            plan_lines.append(eat_line(sp, compact))
+        if plan_lines and compact:  # A4: refill and eating stops in one paragraph
+            out += '<p class="cap plan">%s</p>' % e("；".join(plan_lines))
+        else:
+            out += "".join('<p class="cap plan">%s</p>' % e(t) for t in plan_lines)
         notes = list(sp.get("notes") or [])
     else:
         rows = [(d["date"], d["supply_plan"]) for d in r.get("days", []) if d.get("supply_plan")]
@@ -553,7 +591,8 @@ def supply_section(r: Dict[str, Any], b: Dict[str, Any], cols: int = 1, compact:
         out += "</table>"
         out += '<p class="cap">%s</p>' % e(_supply_basis(rows[0][1]))
         notes = list(rows[0][1].get("notes") or [])
-    notes = [n for n in notes if not n.startswith(("profile.md 未填体重", "负重按"))]
+    # Shown elsewhere: basis line (weight, pack) and the supply headline (raised reserve)
+    notes = [n for n in notes if not n.startswith(("profile.md 未填体重", "负重按", "余量上调"))]
     items = list(b.get("supply") or []) + notes
     if not items:
         return out

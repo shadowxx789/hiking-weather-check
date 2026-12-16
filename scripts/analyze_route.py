@@ -15,6 +15,7 @@ Data source: Open-Meteo (CC-BY 4.0, no API key required).
 """
 
 import argparse
+import bisect
 import datetime
 import hashlib
 import json
@@ -76,7 +77,7 @@ DEFAULT_PROFILE = {
     "max_gust_ms": 12.0,
     "mud_precip_48h_mm": 15.0,
     "body_weight_kg": None,   # None -> supply plan assumes DEFAULT_BODY_WEIGHT_KG and says so
-    "water_factor": 1.0,
+    "water_factor": None,     # None -> not calibrated yet: initial value from sweat type (resolve_water_factor)
     "food_factor": 1.0,
 }
 
@@ -141,6 +142,16 @@ RESERVE_FOOD_KCAL = 400
 CAMP_WATER_L_PER_NIGHT = 1.5   # dinner, breakfast, hot drinks (from camp water source)
 CAMP_MEAL_KCAL_PER_KG = 18.0   # dinner + breakfast per night
 
+# Phase 3 (provisional): reserves scaled by risk, refill plan, eating stops, trip card.
+RESERVE_RISK_WATER_L = 0.25    # extra reserve water per trigger (solo / daylight short / snow pace)
+RESERVE_RISK_KCAL = 200        # extra emergency food per trigger
+SWEAT_WATER_FACTOR = 1.2       # profile "易出汗" while water_factor is not calibrated
+EAT_TARGET_H = 1.25            # one eating stop every ~1.25 h, kept within 1.0-1.5 h
+EAT_SNAP_H = 0.33              # snap a stop to a key node within 20 min
+WATER_SRC_MAX_DIST_M = 300.0   # GPX <wpt> water source must be this close to the track
+WATER_SRC_END_MARGIN_KM = 0.3  # sources this close to a day's start / end are not refills
+ALERT_BUFFER_H = 2.0           # trip card: alarm time = ETA + this buffer
+
 DEFAULT_CONFIG_DIR = os.path.expanduser("~/.config/hiking-weather-check")
 CACHE_TTL_SEC = 7200       # 2 hours for forecast cache
 DEM_CACHE_TTL_SEC = 86400  # 24 hours for static DEM elevation cache
@@ -197,6 +208,11 @@ GEAR_ALIASES = {
     "防晒衣": ["冰袖", "防晒袖套", "皮肤衣"],
 }
 INVENTORY_STATES = ("有", "暂无", "未写")
+
+# Water sources named in GPX <wpt> (refill plan). "shop" sells water, "natural" needs treatment.
+_WATER_WPT_RE = re.compile(r"(水源|取水|泉|溪|山庄|小卖部|补给)")
+_WATER_SHOP_RE = re.compile(r"(山庄|小卖部|补给)")
+_WATER_NOT_RE = re.compile(r"温泉")
 
 # Camp / hut waypoint detection pattern (case-insensitive)
 _CAMP_WPT_RE = re.compile(
@@ -2674,12 +2690,21 @@ def build_gear_checklist(
     # 5. Water containers sized by supply_plan (amounts themselves live in supply_plan)
     if supply:
         cap = supply.get("max_day_water_l") or 0.0
+        reserve = supply.get("totals", {}).get("reserve_water_l", RESERVE_WATER_L)
+        refill = supply.get("refill") or {}
+        if refill.get("text") and refill.get("capacity_l") is not None and refill["capacity_l"] < cap:
+            # Confirmed refills on the way: bottles only need the longest leg
+            cap = refill["capacity_l"]
+            label = "水具（容量 ≥ %.1f L）" % cap
+            why = "途中有确认水源，最长一段要背 %.1f L（含余量），核对水壶/水袋总容量" % cap
+        else:
+            label = "水具（单日容量 ≥ %.1f L）" % cap
+            why = "补给估算单日饮水 %.1f L（含 %.2g L 余量），核对水壶/水袋总容量" % (cap, reserve)
         add(
-            "水具（单日容量 ≥ %.1f L）" % cap,
+            label,
             "supply",
             "REQUIRED",
-            "补给估算单日饮水 %.1f L（含 %.1f L 余量），核对水壶/水袋总容量"
-            % (cap, supply.get("totals", {}).get("reserve_water_l", RESERVE_WATER_L)),
+            why,
             ["水具"],
         )
         if supply.get("camp") or len(supply.get("days") or []) > 1:
@@ -2688,6 +2713,14 @@ def build_gear_checklist(
                 "supply",
                 "RECOMMENDED",
                 "多日行程靠途中水源补水，未处理的山泉溪水有肠道感染风险",
+                ["净水"],
+            )
+        elif refill.get("has_natural"):
+            add(
+                "净水片/滤水器",
+                "supply",
+                "RECOMMENDED",
+                "计划在途中泉水、溪水补水，未处理的山泉溪水有肠道感染风险",
                 ["净水"],
             )
 
@@ -2870,6 +2903,260 @@ def _water_temp_factor(temp_c: Optional[float]) -> float:
     return WATER_TEMP_COLD
 
 
+_SWEAT_LINE_RE = re.compile(r"出汗体质\**\s*[：:]\s*\**\s*(.+)$")
+
+
+def load_sweat_type(path: Optional[str]) -> Optional[str]:
+    """Read the '耐寒与出汗体质' line from profile.md. Returns '易出汗' / '常规' / '偏怕冷',
+    or None when the line is missing or still lists the template options ('易出汗 / 偏怕冷 / 常规')."""
+    if not path or not os.path.isfile(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            text = f.read()
+    except OSError:
+        return None
+    for line in text.splitlines():
+        m = _SWEAT_LINE_RE.search(line)
+        if not m:
+            continue
+        val = m.group(1).strip().strip("*").strip()
+        if re.search(r"[/／]", val):
+            return None  # template not filled in
+        for key in ("易出汗", "常规", "偏怕冷"):
+            if key in val:
+                return key
+        return None
+    return None
+
+
+def resolve_water_factor(profile: Dict[str, Any], sweat_type: Optional[str]) -> Tuple[float, str]:
+    """Calibrated (or manually set) water_factor wins; while it is unset, 易出汗 starts at 1.2.
+    Only null / missing counts as not calibrated; any number in profile.md is used as is.
+    Returns (factor, source) with source 'profile' / 'sweat_type' / 'default'."""
+    wf = profile.get("water_factor")
+    if isinstance(wf, (int, float)) and not isinstance(wf, bool) and wf > 0:
+        return float(wf), "profile"
+    if sweat_type == "易出汗":
+        return SWEAT_WATER_FACTOR, "sweat_type"
+    return 1.0, "default"
+
+
+def reserve_reasons_for(party: str, daylight_buffer_min: Optional[int], required_buffer_min: Optional[int],
+                        snow_pace_applied: bool) -> List[str]:
+    """Risk triggers that raise the water / emergency-food reserve (one step each)."""
+    out: List[str] = []
+    if party == "solo":
+        out.append("独行")
+    if daylight_buffer_min is not None and required_buffer_min is not None and daylight_buffer_min < required_buffer_min:
+        out.append("日落余量不足")
+    if snow_pace_applied:
+        out.append("积雪减速")
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# Water sources on the way (GPX <wpt> names + user-stated --water-sources)
+# --------------------------------------------------------------------------- #
+def _track_passes(lat: float, lon: float, pts: List[Dict[str, Any]], cum_m: List[float],
+                  max_dist_m: float = WATER_SRC_MAX_DIST_M, min_sep_m: float = 1000.0) -> List[Tuple[int, float]]:
+    """Every place the track passes within max_dist_m of a point: [(track idx, dist_m)].
+    An out-and-back passes a spring twice; passes closer than min_sep_m of track merge."""
+    runs: List[Tuple[int, float]] = []
+    best: Optional[Tuple[int, float]] = None
+    for i, p in enumerate(pts):
+        d = haversine_m(lat, lon, p["lat"], p["lon"])
+        if d <= max_dist_m:
+            if best is None or d < best[1]:
+                best = (i, d)
+        elif best is not None:
+            runs.append(best)
+            best = None
+    if best is not None:
+        runs.append(best)
+    merged: List[Tuple[int, float]] = []
+    for r in runs:
+        if merged and cum_m[r[0]] - cum_m[merged[-1][0]] < min_sep_m:
+            if r[1] < merged[-1][1]:
+                merged[-1] = r
+        else:
+            merged.append(r)
+    return merged
+
+
+def water_source_kind(name: str) -> str:
+    """'shop' (山庄 / 小卖部 / 补给: buy water) or 'natural' (spring / stream: treat before drinking)."""
+    return "shop" if _WATER_SHOP_RE.search(name or "") else "natural"
+
+
+def find_water_sources(
+    pts: List[Dict[str, Any]],
+    cum_m: List[float],
+    wpts: List[Dict[str, Any]],
+    sources_arg: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Water sources along the track, sorted by km.
+      GPX <wpt> whose name contains 水源 / 取水 / 泉 / 溪 / 山庄 / 小卖部 / 补给 (not 温泉) and lies
+      within 300 m of the track: confirmed = False (named by the track author, may be dry or closed).
+      --water-sources (km values or <wpt> names, comma-separated): confirmed = True (stated by the user).
+    A user-stated source within 300 m of track distance of a GPX one replaces it.
+    """
+    found: List[Dict[str, Any]] = []
+    for w in wpts:
+        nm = (w.get("name") or "").strip()
+        if not nm or not _WATER_WPT_RE.search(nm) or _WATER_NOT_RE.search(nm):
+            continue
+        for idx, dist in _track_passes(w["lat"], w["lon"], pts, cum_m):
+            found.append({"idx": idx, "km": round(cum_m[idx] / 1000.0, 2), "name": nm,
+                          "kind": water_source_kind(nm), "confirmed": False, "source": "gpx_wpt",
+                          "off_track_m": int(round(dist))})
+    user: List[Dict[str, Any]] = []
+    for tok in [t.strip() for t in (sources_arg or "").split(",") if t.strip()]:
+        try:
+            target = float(tok) * 1000.0
+        except ValueError:
+            matches = [w for w in wpts if tok.lower() in (w.get("name") or "").lower()]
+            if not matches:
+                raise RuntimeError("--water-sources token '%s' is neither a km value nor a GPX <wpt> name." % tok)
+            passes = _track_passes(matches[0]["lat"], matches[0]["lon"], pts, cum_m)
+            if not passes:
+                raise RuntimeError("Water source '%s' is more than %.0f m from the track." % (tok, WATER_SRC_MAX_DIST_M))
+            for idx, dist in passes:
+                user.append({"idx": idx, "km": round(cum_m[idx] / 1000.0, 2), "name": matches[0]["name"],
+                             "kind": water_source_kind(matches[0]["name"]), "confirmed": True,
+                             "source": "user", "off_track_m": int(round(dist))})
+            continue
+        if not (0.0 <= target <= cum_m[-1]):
+            raise RuntimeError("--water-sources %s km is outside the route (0-%.2f km)." % (tok, cum_m[-1] / 1000.0))
+        idx = min(range(len(pts)), key=lambda i: abs(cum_m[i] - target))
+        user.append({"idx": idx, "km": round(cum_m[idx] / 1000.0, 2), "name": "水源",
+                     "kind": "natural", "confirmed": True, "source": "user", "off_track_m": 0})
+    out = [s for s in found if all(abs(s["km"] - u["km"]) * 1000.0 >= 300.0 for u in user)] + user
+    out.sort(key=lambda s: s["idx"])
+    dedup: List[Dict[str, Any]] = []
+    for s in out:
+        if dedup and (s["km"] - dedup[-1]["km"]) * 1000.0 < 300.0:
+            if s["confirmed"] and not dedup[-1]["confirmed"]:
+                dedup[-1] = s
+            continue
+        dedup.append(s)
+    return dedup
+
+
+def _ceil_l(x: float) -> float:
+    return math.ceil(round(x, 3) * 10.0) / 10.0
+
+
+def build_refill_plan(
+    days: List[Dict[str, Any]],
+    sources: List[Dict[str, Any]],
+    reserve_l: float,
+) -> Optional[Dict[str, Any]]:
+    """
+    How much water to carry between refills.
+      days:    [{day, water_l, start_h, end_h, start_km, end_km}] (hours on the track's ETA clock)
+      sources: [{km, h, eta, name, kind, confirmed}] from find_water_sources plus ETA
+    Water between two points is the day's water split by walking time; each leg also carries
+    the reserve. Sources within 0.3 km of a day's start or end are not refill stops.
+    capacity_l counts confirmed sources only: an unconfirmed source may be dry or closed,
+    so bottles must still hold the full day (fallback_carry_l) until it is confirmed.
+    """
+    if not sources:
+        return None
+
+    def plan_days(srcs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        out: List[Dict[str, Any]] = []
+        for d in days:
+            span = max(1e-6, d["end_h"] - d["start_h"])
+            stops = [s for s in srcs
+                     if d["start_km"] + WATER_SRC_END_MARGIN_KM < s["km"] < d["end_km"] - WATER_SRC_END_MARGIN_KM]
+            marks = [d["start_h"]] + [s["h"] for s in stops] + [d["end_h"]]
+            legs = [d["water_l"] * max(0.0, marks[k + 1] - marks[k]) / span for k in range(len(marks) - 1)]
+            carry = [_ceil_l(x + reserve_l) for x in legs]
+            refills = []
+            for k, s in enumerate(stops):
+                refills.append({"km": s["km"], "eta": s.get("eta"), "name": s["name"], "kind": s["kind"],
+                                "confirmed": s["confirmed"], "fill_to_l": carry[k + 1]})
+            out.append({"day": d["day"], "start_carry_l": carry[0], "refills": refills,
+                        "carry_max_l": max(carry), "fallback_carry_l": round(d["water_l"] + reserve_l, 1)})
+        return out
+
+    all_days = plan_days(sources)
+    if not any(d["refills"] for d in all_days):
+        return {"sources": sources, "days": all_days, "capacity_l": max(d["fallback_carry_l"] for d in all_days),
+                "has_unconfirmed": False, "has_natural": False, "text": []}
+    conf_days = plan_days([s for s in sources if s["confirmed"]])
+    used = [r for d in all_days for r in d["refills"]]
+    text: List[str] = []
+    for d in all_days:
+        if not d["refills"]:
+            continue
+        segs = ["在 km %.1f（%s%s）补到 %.1f L" % (r["km"], r["name"], "" if r["confirmed"] else "，未确认", r["fill_to_l"])
+                for r in d["refills"]]
+        prefix = ("Day %d " % d["day"]) if len(all_days) > 1 else ""
+        natural = any(r["kind"] == "natural" for r in d["refills"])
+        text.append("%s出发带 %.1f L，%s%s" % (prefix, d["start_carry_l"], "，".join(segs),
+                                         "（泉水溪水过滤后再喝）" if natural else ""))
+    return {
+        "sources": sources,
+        "days": all_days,
+        "capacity_l": max(d["carry_max_l"] for d in conf_days),
+        "has_unconfirmed": any(not r["confirmed"] for r in used),
+        "has_natural": any(r["kind"] == "natural" for r in used),
+        "text": text,
+    }
+
+
+def build_eat_schedule(
+    day: int,
+    start_dt: datetime.datetime,
+    dur_h: float,
+    trail_kcal: float,
+    nodes: List[Tuple[float, str]],
+    where_fn: Any = None,
+    km_fn: Any = None,
+) -> List[Dict[str, Any]]:
+    """
+    Eating stops every 1.0-1.5 h (target 1.25 h) between start and finish, splitting the day's
+    trail food evenly. A stop within 20 min of a key node moves to that node's ETA.
+      nodes:  [(hours after start, label)]
+      km_fn:  hours after start -> track km (optional)
+    """
+    if dur_h <= 0 or trail_kcal <= 0:
+        return []
+    n = max(0, int(round(dur_h / EAT_TARGET_H)) - 1)
+    while dur_h / (n + 1) > 1.5:
+        n += 1
+    while n > 0 and dur_h / (n + 1) < 1.0:
+        n -= 1
+    if n == 0:
+        return []
+    step = dur_h / (n + 1)
+    kcal = trail_kcal / n
+    inner = [(h, lbl) for h, lbl in nodes if 0.25 < h < dur_h - 0.25]
+    used: set = set()
+    out: List[Dict[str, Any]] = []
+    for k in range(1, n + 1):
+        t = step * k
+        cand = [(abs(h - t), h, lbl) for h, lbl in inner if lbl not in used and abs(h - t) <= EAT_SNAP_H]
+        if cand:
+            _, t, where = min(cand)
+            used.add(where)
+        else:
+            where = where_fn(start_dt + datetime.timedelta(hours=t)) if where_fn else "行进中"
+        out.append({
+            "day": day,
+            "time": (start_dt + datetime.timedelta(hours=t)).strftime("%H:%M"),
+            "km": round(km_fn(t), 1) if km_fn else None,
+            "at_node": bool(cand),
+            "where": where,
+            "kcal": int(round(kcal, -1)),
+            "food_g": int(round(kcal / FOOD_KCAL_PER_G, -1)),
+        })
+    return out
+
+
 def supply_day_stats(
     windows: List[Dict[str, Any]],
     day: int,
@@ -2905,9 +3192,15 @@ def build_supply_plan(
     nights: int,
     high_altitude: bool,
     party: str = "group",
+    sweat_type: Optional[str] = None,
+    reserve_reasons: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """
     Deterministic per-person water / food estimate per hiking day, scaled by body weight + pack.
+    water_factor: the calibrated profile value; while it is unset (null), the profile sweat
+    type gives the initial value (易出汗 1.2, otherwise 1.0).
+    reserve_reasons: risk triggers (solo / short daylight / snow pace); each one adds
+    RESERVE_RISK_WATER_L and RESERVE_RISK_KCAL on top of the base reserves.
     per_10kg_body gives how much water / food changes per 10 kg of body weight, so
     companions can scale the amounts to their own weight.
       energy = (body + pack) x (0.6/km + 1.0/100 m up + 0.3/100 m down) x 1.2 terrain
@@ -2923,9 +3216,12 @@ def build_supply_plan(
     body = DEFAULT_BODY_WEIGHT_KG if bw_assumed else float(bw)
     pack_assumed = pack_kg_arg is None
     pack = DEFAULT_PACK_KG.get(style, 6.0) if pack_assumed else max(0.0, float(pack_kg_arg))
-    wf = float(profile.get("water_factor") or 1.0)
+    wf, wf_source = resolve_water_factor(profile, sweat_type)
     ff = float(profile.get("food_factor") or 1.0)
     mass = body + pack
+    reasons = list(reserve_reasons or [])
+    reserve_water = RESERVE_WATER_L + RESERVE_RISK_WATER_L * len(reasons)
+    reserve_kcal = RESERVE_FOOD_KCAL + RESERVE_RISK_KCAL * len(reasons)
 
     day_out: List[Dict[str, Any]] = []
     tot_water = 0.0
@@ -3003,13 +3299,13 @@ def build_supply_plan(
         }
 
     max_day_water = max((x["water_l"] for x in day_out), default=0.0)
-    food_kcal = tot_trail_kcal + camp_food_kcal + RESERVE_FOOD_KCAL
+    food_kcal = tot_trail_kcal + camp_food_kcal + reserve_kcal
     totals = {
-        "water_l": round(tot_water + RESERVE_WATER_L, 1),
-        "reserve_water_l": RESERVE_WATER_L,
+        "water_l": round(tot_water + reserve_water, 1),
+        "reserve_water_l": round(reserve_water, 2),
         "food_kcal": int(round(food_kcal, -1)),
         "food_g": int(round(food_kcal / FOOD_KCAL_PER_G, -1)),
-        "reserve_food_kcal": RESERVE_FOOD_KCAL,
+        "reserve_food_kcal": reserve_kcal,
     }
     if camp_obj:
         totals["camp_water_l"] = round(CAMP_WATER_L_PER_NIGHT * nights, 1)
@@ -3028,7 +3324,12 @@ def build_supply_plan(
                      % (body, per_10kg["water_l"], per_10kg["food_g"]))
     if pack_assumed:
         notes.append("负重按 %s 默认 %.0f kg 估算（--pack-kg 可改）" % (style, pack))
-    if len(day_out) == 1 and max_day_water + RESERVE_WATER_L >= 3.0:
+    if reasons:
+        notes.append("余量上调（%s）：备用水 %.2g L、应急粮 %d kcal"
+                     % ("、".join(reasons), reserve_water, reserve_kcal))
+    if wf_source == "sweat_type":
+        notes.append("饮水按「易出汗」×%g 估算（未校准）；行后用实际喝水量校准" % wf)
+    if len(day_out) == 1 and max_day_water + reserve_water >= 3.0:
         notes.append("饮水 ≥3 L（约 3 kg），确认途中能否补水，能补就少背")
     if len(day_out) > 1:
         notes.append("多日行程按单日量分段补给，每天出发前按水源位置决定背多少")
@@ -3053,7 +3354,9 @@ def build_supply_plan(
         "pack_kg": pack,
         "pack_assumed": pack_assumed,
         "water_factor": wf,
+        "water_factor_source": wf_source,
         "food_factor": ff,
+        "reserve_reasons": reasons,
         "per_person": True,
         "per_10kg_body": per_10kg,
         "days": day_out,
@@ -3064,12 +3367,137 @@ def build_supply_plan(
             "water_l": round(sum(x["water_l"] for x in day_out), 1),
             "food_g": sum(x["trail_food_g"] for x in day_out),
         },
-        "max_day_water_l": round(max_day_water + RESERVE_WATER_L, 1),
+        "max_day_water_l": round(max_day_water + reserve_water, 1),
         "electrolytes": electrolytes,
         "hot_drink": any_cold,
         "notes": notes,
         "model": "暂定经验估算（见 references/supply_guide.md），已计湿度（热指数）与日晒；行后用 water_factor / food_factor 校准",
     }
+
+
+def gpx_names(path: str) -> Dict[str, Optional[str]]:
+    """
+    Names for the trip card from the GPX file:
+      name:       <metadata><name>, file-level <extensions><name> (2bulu) or the first <trk><name>,
+                  with a leading recording date ('2024-12-08 ') removed
+      start_name: file-level <extensions><PosStartName> (2bulu), e.g. the trailhead village
+    """
+    out: Dict[str, Optional[str]] = {"name": None, "start_name": None}
+    try:
+        root = ET.parse(path).getroot()
+    except (ET.ParseError, OSError):
+        return out
+    for child in root:
+        k = _ext_key(child.tag)
+        if k not in ("metadata", "extensions", "trk"):
+            continue
+        for c in child:
+            ck = _ext_key(c.tag)
+            txt = (c.text or "").strip()
+            if not txt:
+                continue
+            if ck == "name" and out["name"] is None:
+                out["name"] = re.sub(r"^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}\s*", "", txt) or txt
+            elif ck == "posstartname" and k == "extensions" and out["start_name"] is None:
+                out["start_name"] = txt
+    return out
+
+
+_WEEKDAY_CN = "一二三四五六日"
+
+
+def _fmt_clock(dt: datetime.datetime, ref: datetime.date) -> str:
+    """'16:45', or '12-18 08:10' when not on the reference date."""
+    return dt.strftime("%H:%M") if dt.date() == ref else dt.strftime("%m-%d %H:%M")
+
+
+def make_km_fn(cum_hours: List[float], cum_m: List[float], base_h0: float = 0.0) -> Any:
+    """Hours after the day's start -> track km (nearest track point)."""
+    def km(h: float) -> float:
+        target = base_h0 + max(0.0, h)
+        i = min(len(cum_hours) - 1, bisect.bisect_left(cum_hours, target))
+        if i > 0 and abs(cum_hours[i - 1] - target) < abs(cum_hours[i] - target):
+            i -= 1
+        return cum_m[i] / 1000.0
+
+    return km
+
+
+def build_trip_card(
+    route_name: str,
+    party: str,
+    start_dt: datetime.datetime,
+    start_label: str,
+    start_lat: float,
+    start_lon: float,
+    finish_dt: datetime.datetime,
+    end_label: str,
+    distance_km: float,
+    buffer_h: float = ALERT_BUFFER_H,
+    turnaround: Optional[Dict[str, Any]] = None,
+    day_plan: Optional[List[Dict[str, str]]] = None,
+) -> Dict[str, Any]:
+    """
+    Plain-text trip card for the person staying behind. The alarm time is the planned finish
+    plus buffer_h (default 2 h, provisional). Required for solo hikes, optional otherwise.
+    Coordinates are WGS-84 (after any --coord gcj02 correction). Rescue numbers are filled
+    in only inside China (110 / 119 / 120); elsewhere the agent adds the local number.
+    """
+    d0 = start_dt.date()
+    alert_dt = finish_dt + datetime.timedelta(hours=buffer_h)
+    in_cn = in_china_gcj_box(start_lat, start_lon)
+    rescue = ["110", "119", "120"] if in_cn else []
+    lines = [
+        "【出行报备】%s" % route_name,
+        "日期：%s（周%s）%s" % (d0.isoformat(), _WEEKDAY_CN[d0.weekday()],
+                          "，共 %d 天" % len(day_plan) if day_plan and len(day_plan) > 1 else ""),
+        "人数：%s" % ("独行" if party == "solo" else "结伴"),
+        ("起点：%s，坐标 %.5f, %.5f（WGS-84）" % (start_label, start_lat, start_lon)) if start_label != "起点"
+        else "起点坐标：%.5f, %.5f（WGS-84）" % (start_lat, start_lon),
+        "出发：%s，全程 %.1f km" % (start_dt.strftime("%H:%M"), distance_km),
+    ]
+    if turnaround and turnaround.get("latest_turnaround"):
+        lines.append("最晚折返：%s 还没过 km %s 就原路下撤" % (turnaround["latest_turnaround"], turnaround["km"]))
+    if day_plan and len(day_plan) > 1:
+        for d in day_plan:
+            lines.append("Day %s：预计 %s 到%s" % (d["day"], d["eta"], d["end"]))
+    lines.append("预计下山：%s（%s）" % (_fmt_clock(finish_dt, d0), end_label))
+    alert_line = "如果 %s 还没收到我的消息，先打我电话；联系不上就报警" % _fmt_clock(alert_dt, d0)
+    if rescue:
+        alert_line += "（110，或消防救援 119、急救 120）"
+    lines.append(alert_line + "，告诉对方线路名和起点坐标。")
+    return {
+        "required": party == "solo",
+        "route": route_name,
+        "date": d0.isoformat(),
+        "start": start_dt.strftime("%Y-%m-%dT%H:%M"),
+        "start_point": {"label": start_label, "lat": round(start_lat, 5), "lon": round(start_lon, 5)},
+        "eta_finish": finish_dt.strftime("%Y-%m-%dT%H:%M"),
+        "latest_turnaround": (turnaround or {}).get("latest_turnaround"),
+        "turnaround_km": (turnaround or {}).get("km"),
+        "alert_at": alert_dt.strftime("%Y-%m-%dT%H:%M"),
+        "alert_buffer_h": buffer_h,
+        "rescue_numbers": rescue,
+        "rescue_numbers_needed": not rescue,
+        "text": "\n".join(lines),
+    }
+
+
+def attach_refill(supply_plan: Dict[str, Any], refill: Optional[Dict[str, Any]]) -> None:
+    """Put the refill plan into supply_plan and adjust the carry-related notes."""
+    if not refill:
+        supply_plan["refill"] = None
+        return
+    supply_plan["refill"] = refill
+    notes = supply_plan["notes"]
+    if not refill["text"]:
+        return
+    conf_used = any(r["confirmed"] for d in refill["days"] for r in d["refills"])
+    if conf_used:
+        supply_plan["notes"] = notes = [n for n in notes if not n.startswith("饮水 ≥3 L")]
+    if refill["has_unconfirmed"]:
+        notes.append("标「未确认」的水源取自轨迹航点名，可能干涸或不营业；确认前水具按 %.1f L 准备"
+                     % refill["capacity_l"])
 
 
 def run_route(args: argparse.Namespace) -> Dict[str, Any]:
@@ -3087,6 +3515,9 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
     # 1. Parse GPX
     pts, wpts = parse_gpx(args.gpx)
     gpx_extensions = parse_gpx_extensions(args.gpx)
+    names = gpx_names(args.gpx)
+    route_name = args.name or names["name"] or os.path.splitext(os.path.basename(args.gpx))[0]
+    sweat_type = load_sweat_type(args.profile)
 
     # 2. Coordinate check (DEM comparison); NEVER auto-convert in auto mode
     coord_check = check_coordinates_dem(pts, args.coord, cache_dir=cache_dir, use_cache=use_cache)
@@ -3152,6 +3583,7 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
         style=args.style,
     )
     num_days = len(camps) + 1
+    water_sources = find_water_sources(pts, cum_m, wpts, args.water_sources)
     needed_days = max(num_days, 2 if args.style == "heavy_camp" else 1)
     target_date, forecast_days = validate_forecast_dates(date_str, num_days=needed_days)
 
@@ -3200,6 +3632,7 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
 
         all_overrides: List[str] = []
         days_out: List[Dict[str, Any]] = []
+        day_ctx: List[Dict[str, Any]] = []
         camp_nights_all: List[Dict[str, Any]] = []
         half_dist_km = (cum_m[-1] / 1000.0) / 2.0
 
@@ -3288,9 +3721,11 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
                 camp_nights_all.append(d_camp_night)
 
             d_hi = max(range(len(d_wps)), key=lambda k: d_wps[k]["ele_m"])
+            d_where = make_where_fn(d_start_dt, cum_hours[: e_idx + 1], cum_m[: e_idx + 1], d_wps, base_h0)
+            day_ctx.append({"s_idx": s_idx, "e_idx": e_idx, "start_dt": d_start_dt,
+                            "finish_dt": d_finish_dt, "where_fn": d_where})
             d_timeline = precip_timeline_route(
-                d_payloads[d_hi], actual_models, d_date_str, d_sunset,
-                make_where_fn(d_start_dt, cum_hours[: e_idx + 1], cum_m[: e_idx + 1], d_wps, base_h0),
+                d_payloads[d_hi], actual_models, d_date_str, d_sunset, d_where,
                 d_wps[d_hi]["label"], float(d_wps[d_hi]["ele_m"]),
             )
 
@@ -3370,7 +3805,38 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
             nights=len(camp_nights_all),
             high_altitude=high_altitude,
             party=args.party,
+            sweat_type=sweat_type,
+            reserve_reasons=reserve_reasons_for(args.party, min(day_bufs) if day_bufs else None,
+                                                req_sunset_buf, snow_pace["applied"]),
         )
+        refill_days: List[Dict[str, Any]] = []
+        eat_all: List[Dict[str, Any]] = []
+        for d_i, dctx in enumerate(day_ctx):
+            s_idx, e_idx = dctx["s_idx"], dctx["e_idx"]
+            base_h0 = cum_hours[s_idx]
+            for ws in water_sources:
+                if s_idx <= ws["idx"] <= e_idx and "h" not in ws:
+                    ws["h"] = cum_hours[ws["idx"]]
+                    arr = dctx["start_dt"] + datetime.timedelta(hours=ws["h"] - base_h0)
+                    ws["eta"] = "D%d %s" % (d_i + 1, arr.strftime("%H:%M"))
+            refill_days.append({"day": d_i + 1, "water_l": supply_plan["days"][d_i]["water_l"],
+                                "start_h": base_h0, "end_h": cum_hours[e_idx],
+                                "start_km": cum_m[s_idx] / 1000.0, "end_km": cum_m[e_idx] / 1000.0})
+            eat_all.extend(build_eat_schedule(
+                d_i + 1, dctx["start_dt"], cum_hours[e_idx] - base_h0,
+                supply_plan["days"][d_i]["trail_food_kcal"],
+                [(cum_hours[w["idx"]] - base_h0, w["label"]) for w in day_wp_lists[d_i]],
+                dctx["where_fn"], make_km_fn(cum_hours, cum_m, base_h0)))
+        attach_refill(supply_plan, build_refill_plan(refill_days, water_sources,
+                                                         supply_plan["totals"]["reserve_water_l"]))
+        supply_plan["eat_schedule"] = eat_all
+        last = day_ctx[-1]
+        trip_card = build_trip_card(
+            route_name, args.party, day_ctx[0]["start_dt"], names["start_name"] or day_wp_lists[0][0]["label"],
+            pts[0]["lat"], pts[0]["lon"], last["finish_dt"], day_wp_lists[-1][-1]["label"],
+            cum_m[-1] / 1000.0, args.alert_buffer_h, None,
+            [{"day": str(k + 1), "eta": c["finish_dt"].strftime("%m-%d %H:%M"),
+              "end": (camps[k]["label"] if k < len(camps) else "终点")} for k, c in enumerate(day_ctx)])
         gear_checklist = build_gear_checklist(
             style=args.style,
             party=args.party,
@@ -3397,6 +3863,7 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
             "days": days_out,
             "elevation_profile": elevation_profile(cum_m, sm_eles),
             "supply_plan": supply_plan,
+            "trip_card": trip_card,
             "gear_checklist": gear_checklist,
             "gear_status": gear_status,
         }
@@ -3568,7 +4035,25 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
         nights=1 if camp_night_obj is not None else 0,
         high_altitude=high_altitude,
         party=args.party,
+        sweat_type=sweat_type,
+        reserve_reasons=reserve_reasons_for(args.party, daylight_buffer_min, req_sunset_buf,
+                                            snow_pace["applied"]),
     )
+    where_fn = make_where_fn(start_dt, cum_hours, cum_m, waypoints_raw)
+    for ws in water_sources:
+        ws["h"] = cum_hours[ws["idx"]]
+        ws["eta"] = (start_dt + datetime.timedelta(hours=ws["h"])).strftime("%H:%M")
+    attach_refill(supply_plan, build_refill_plan(
+        [{"day": 1, "water_l": supply_plan["days"][0]["water_l"], "start_h": 0.0, "end_h": cum_hours[-1],
+          "start_km": 0.0, "end_km": cum_m[-1] / 1000.0}],
+        water_sources, supply_plan["totals"]["reserve_water_l"]))
+    supply_plan["eat_schedule"] = build_eat_schedule(
+        1, start_dt, cum_hours[-1], supply_plan["days"][0]["trail_food_kcal"],
+        [(cum_hours[w["idx"]], w["label"]) for w in waypoints_raw], where_fn, make_km_fn(cum_hours, cum_m))
+    trip_card = build_trip_card(
+        route_name, args.party, start_dt, names["start_name"] or waypoints_raw[0]["label"],
+        pts[0]["lat"], pts[0]["lon"],
+        finish_dt, waypoints_raw[-1]["label"], cum_m[-1] / 1000.0, args.alert_buffer_h, pnr_obj)
 
     gear_checklist = build_gear_checklist(
         style=args.style,
@@ -3599,6 +4084,7 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
         "waypoints": waypoints_out,
         "elevation_profile": elevation_profile(cum_m, sm_eles),
         "supply_plan": supply_plan,
+        "trip_card": trip_card,
         "gear_checklist": gear_checklist,
         "gear_status": gear_status,
     }
@@ -3697,7 +4183,9 @@ def run_calibrate(args: argparse.Namespace) -> Dict[str, Any]:
         elif planned is not None and used is not None:
             if planned <= 0 or used < 0:
                 raise RuntimeError("Planned supply must be > 0 and used supply >= 0.")
-            old = float(profile.get(key) or 1.0)
+            # Start from the factor the plan used (sweat-type initial value while uncalibrated)
+            old = (resolve_water_factor(profile, load_sweat_type(args.profile))[0]
+                   if key == "water_factor" else float(profile.get(key) or 1.0))
             observed = old * used / planned
             new = max(0.5, min(2.0, (1.0 - alpha_s) * old + alpha_s * observed))
             updates[key] = new
@@ -3756,6 +4244,7 @@ def run_spot(args: argparse.Namespace) -> Dict[str, Any]:
     start_date, forecast_days = validate_forecast_dates(date_str, num_days=days_n)
 
     profile, profile_loaded = load_profile(args.profile)
+    sweat_type = load_sweat_type(args.profile)
     models_req = [m.strip() for m in args.models.split(",") if m.strip()]
     use_cache = not args.no_cache
     cache_dir = args.cache_dir
@@ -3873,6 +4362,8 @@ def run_spot(args: argparse.Namespace) -> Dict[str, Any]:
                 nights=0,
                 high_altitude=high_altitude,
                 party=args.party,
+                sweat_type=sweat_type,
+                reserve_reasons=reserve_reasons_for(args.party, None, None, False),
             )
         days_out.append(day_entry)
 
@@ -4006,6 +4497,15 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="显式指定多日行程天数（无 --camps 且无营地 <wpt> 时按天数均分工时切分）",
     )
+    pr.add_argument("--name", default=None,
+                    help="线路名（写进报备卡；省略时取 GPX 内的轨迹名或文件名）")
+    pr.add_argument(
+        "--water-sources",
+        default=None,
+        help="用户确认的途中水源：逗号分隔的里程 km 或 GPX <wpt> 名称（标为已确认）",
+    )
+    pr.add_argument("--alert-buffer-h", type=float, default=ALERT_BUFFER_H,
+                    help="报备卡报警时间 = 预计下山 + 该缓冲小时（默认 2）")
     pr.add_argument(
         "--max-day-hours",
         type=float,

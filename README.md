@@ -29,7 +29,7 @@ The agent clones the repo, runs the self-checks and checks your environment. The
 1. Send the agent a GPX track (or a peak name + elevation) and the trip date. If you leave out the date, the agent asks for it instead of guessing.
 2. The agent runs `scripts/analyze_route.py`, which fetches the four models and computes everything the verdict depends on.
 3. Before rendering, the agent asks which layout you want: **mobile**, **A4 print**, or both. Your choice is reused for the rest of the conversation and can be saved in `profile.md`.
-4. You get a four-line summary in chat (verdict, latest turnaround, one line on precipitation, how much water and food to carry) plus the PDF.
+4. You get a four-line summary in chat (verdict, latest turnaround, one line on precipitation, how much water and food to carry) plus the PDF. Solo hikes also get a plain-text trip card to forward to someone staying behind.
 5. After the hike, send the agent your recorded track or actual time, and how much you actually drank and ate. It recalibrates your pace and your water / food factors.
 
 ---
@@ -45,7 +45,9 @@ The agent clones the repo, runs the self-checks and checks your environment. The
 7. **Snow cover slows the ETA.** Pace is slowed in tiers based on snowfall in the 48 h before the trip, and the latest turnaround is recalculated. `--no-snow-pace` turns this off.
 8. **Gear checked against what you actually own.** Each item in `profile.md` is marked 有 (have) / 暂无 (don't have) / 未写 (not recorded), and the script turns that into ✅ / ⚠️ / ❌. If a required item is "don't have", the verdict is capped at `CAUTION`. On snowy or windy days, gloves and the first-aid kit are listed on their own.
 9. **Water and food sized to you and the route.** Body weight + pack, distance, gain and loss, hours on the move, temperature, humidity (via the heat index) and sun give litres of water and grams of trail food (per day on multi-day trips, plus camp water and meals), with reminders for electrolytes, a hot-water flask and refilling on the way. Bottle / bladder capacity is checked as the "水具" gear item. All amounts are per person, for your own body weight; on group trips the brief adds how much to add or subtract per 10 kg so companions can scale to their own weight. Without a body weight in `profile.md`, 70 kg is assumed and the brief says so.
-10. **Multi-day trips and post-hike calibration.** Multi-day routes are split by `--camps` > GPX `<wpt>` camp markers > `--max-day-hours`, and each camp night (20:00–07:00) is evaluated separately. A recorded track recalibrates `pace_factor` with exponential smoothing.
+10. **Refills, eating stops and reserves.** GPX `<wpt>` names containing 水源 / 取水 / 泉 / 溪 / 山庄 / 小卖部 / 补给 (spring, stream, lodge, shop) become refill points, and the brief says "start with X L, refill to Z L at km Y". Sources taken from waypoint names are marked unconfirmed, so bottle capacity still covers the whole day; sources you confirm with `--water-sources` shrink the required capacity to the longest leg. Trail food is split into stops every 1–1.5 h by node ETA. Solo hikes, a daylight margin below the required one, and snow slowdown each add 0.25 L of reserve water and 200 kcal of emergency food. If `profile.md` says 易出汗 (sweats a lot) and `water_factor` has not been calibrated yet, water starts at ×1.2.
+11. **Trip card.** `trip_card` holds the route, start point coordinates, start time, latest turnaround, planned finish and an alarm time (planned finish + 2 h, `--alert-buffer-h`), as text ready to forward. It is required for solo hikes and optional for groups. Inside China it lists 110 / 119 / 120; elsewhere the agent adds the local number.
+12. **Multi-day trips and post-hike calibration.** Multi-day routes are split by `--camps` > GPX `<wpt>` camp markers > `--max-day-hours`, and each camp night (20:00–07:00) is evaluated separately. A recorded track recalibrates `pace_factor` with exponential smoothing.
 
 ---
 
@@ -57,7 +59,7 @@ Both the PDF and the Markdown fallback use these seven sections (wind always in 
 2. **Precipitation.** An hourly per-model table (dry stretches collapsed into one row), an "n of 4 models" summary, freezing-precipitation warnings and any single-model notes (one line per model and field, listing every node it hit).
 3. **Waypoints.** Arrival time, worst feels-like temperature, worst gust and ground condition at each node, with an elevation profile marking the turnaround line and icy nodes.
 4. **Risks and time limits.** The hardest section, ground conditions in the 48 h before (marked as forecast or observed), the snow pace adjustment, periods where models disagree, and a fixed reminder to check for trail closures and fire bans before leaving.
-5. **Supplies.** Per-person total water (including a 0.5 L reserve) and grams of trail food, a per-day table and camp amounts on multi-day trips, and the body weight and pack weight used.
+5. **Supplies.** Per-person total water (including a reserve of 0.5 L, raised for solo / short daylight / snow) and grams of trail food, a per-day table and camp amounts on multi-day trips, the body weight and pack weight used, a refill line when there are water sources on the way, and one line of eating stops.
 6. **Gear check.** Sorted ❌ → ⚠️ → ✅, with a workaround for each gap.
 7. **Layering.** When to switch between the moving layer, the ridge wind layer and the static warm layer.
 
@@ -83,7 +85,8 @@ hiking-weather-check/
 ├── tests/
 │   ├── test_supply.py            # Offline unit tests for the supply model and supply calibration
 │   ├── test_render.py            # Offline unit tests for report helpers
-│   └── test_heat.py              # Offline tests for heat index, heat flags, humidity / sun water and sun gear
+│   ├── test_heat.py              # Offline tests for heat index, heat flags, humidity / sun water and sun gear
+│   └── test_phase3.py            # Offline tests for the trip card, refill plan, reserves, eating stops and sweat type
 └── references/
     ├── risk_matrix.md            # Traffic-light rules, hard alerts, single-model rule, snow pace, scenario factors
     ├── layering_guide.md         # Layering strategy and gear-check rules
@@ -136,7 +139,7 @@ python3 scripts/analyze_route.py route /path/to/multi_day.gpx \
 - Tracks without `<ele>` get elevations from the DEM and are marked `ele_source: "dem_fallback"`.
 - If the GPX timestamps differ from your personal-pace estimate by more than 30%, the output sets `gpx_time_suspect`. Planned tracks exported from route-sharing apps often carry fake times.
 - If the GPX header `<extensions>` carries `ElevationGain` / `Distance` / `TimeUsed` (2bulu exports via GPSBabel do), they are read into `meta.gpx_extensions` and the report shows one small line comparing them with the script's numbers. The script smooths elevation over a 70 m distance window, so its gain can differ from 2bulu's `ElevationGain` by 3–4%. The script's own numbers are used everywhere; the file values never affect the verdict.
-- Common flags: `--style day_light|multi_hut|heavy_camp`, `--party solo|group|beginner`, `--pace` (override the pace factor), `--no-snow-pace` (disable snow slowdown), `--use-gpx-time`, `--pack-kg` (total pack weight for the supply estimate; defaults 6 / 9 / 15 kg).
+- Common flags: `--style day_light|multi_hut|heavy_camp`, `--party solo|group|beginner`, `--pace` (override the pace factor), `--no-snow-pace` (disable snow slowdown), `--use-gpx-time`, `--pack-kg` (total pack weight for the supply estimate; defaults 6 / 9 / 15 kg), `--name` (route name on the trip card; defaults to the name inside the GPX), `--water-sources 8.5,柿子林` (water sources you have confirmed, as km or `<wpt>` names), `--alert-buffer-h 2` (trip card alarm buffer).
 
 Main fields in the `route` output:
 
@@ -149,6 +152,10 @@ Main fields in the `route` output:
 | `precip_timeline` | Hourly per-model precipitation from 06:00 to sunset on the trip day, with position, phase and a summary sentence |
 | `waypoints` | Arrival time, median / worst case and risk flags per node; `precip_window_mm` is the total for arrival ±1 h; `heat_index_c` (only from 27°C), `rh_pct`, `shortwave_wm2`; `uv` (GFS only) |
 | `supply_plan` | Per-person water and food: per-day energy, litres, grams of trail food, camp amounts, totals with reserves, the basis used and reminders. `per_10kg_body` is the change in water (L) and food (g) per 10 kg of body weight; `planned_for_calibrate` holds the planned amounts that `calibrate --water-planned-l` / `--food-planned-g` expect |
+| `supply_plan.refill` | Water sources on the way (`sources`, each with `confirmed`), per-day start carry and refill amounts, the bottle capacity needed (`capacity_l`) and a ready sentence in `text`; `null` without sources |
+| `supply_plan.eat_schedule` | Eating stops: time, km, place (`at_node` when it falls on a key node), kcal and grams |
+| `supply_plan.reserve_reasons` | Why the reserve was raised (独行 solo / 日落余量不足 short daylight / 积雪减速 snow slowdown) |
+| `trip_card` | Trip card for the person staying behind: `required` (solo), `alert_at`, `rescue_numbers`, and the full plain text in `text` |
 | `gear_checklist` / `gear_status` | Gear list, status against your inventory, and the verdict cap caused by required gaps |
 | `meta.gpx_extensions` | Totals written in the GPX file itself: `elevation_gain_m` (m), `distance_m` (m), `time_used_h` (h); `null` when missing or unreadable, `present: false` when none are found. Reference only |
 
@@ -246,7 +253,7 @@ python3 scripts/analyze_route.py calibrate --body-weight-kg 68 \
 
 The planned amounts come from `supply_plan.planned_for_calibrate` in the saved `reports/<date>_<route>.analysis.json`.
 
-Offline unit tests for the supply model and calibration: `python3 -m unittest discover tests`.
+Offline unit tests (supply, calibration, heat, rendering, trip card and refills): `python3 -m unittest discover tests`.
 
 ---
 

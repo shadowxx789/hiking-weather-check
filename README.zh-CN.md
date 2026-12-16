@@ -27,7 +27,7 @@ Agent 会自己完成克隆、自检和环境检查，具体步骤写在 [`INSTA
 1. 把 GPX 轨迹（或山峰名称 + 海拔）和出行日期发给 Agent。没给日期时，Agent 会先问一句，不会自己猜。
 2. Agent 运行 `scripts/analyze_route.py` 拉取四家模型预报并算出裁决依据。
 3. 渲染前 Agent 会问你要哪种版式：**手机版**、**A4 打印版**，或两份都要。选过一次后同一对话里沿用，也可以记进 `profile.md`。
-4. 聊天里收到四行摘要（裁决、最晚折返时间、降水一句话、带多少水和路粮）和 PDF。
+4. 聊天里收到四行摘要（裁决、最晚折返时间、降水一句话、带多少水和路粮）和 PDF。独行时另附一段报备卡，可以直接转发给留守的人。
 5. 行后把实测轨迹或耗时、实际喝了多少水吃了多少路粮发给 Agent，它会校准你的个人配速和补给倍率。
 
 ---
@@ -43,7 +43,9 @@ Agent 会自己完成克隆、自检和环境检查，具体步骤写在 [`INSTA
 7. **积雪减速计入 ETA**：按行前 48 h 降雪分档放慢配速，最晚折返时间随之重算；也可以用 `--no-snow-pace` 关闭。
 8. **装备对照你的真实库存**：`profile.md` 里每件装备标「有 / 暂无 / 未写」，脚本据此给出 ✅ / ⚠️ / ❌。必带项是「暂无」时，裁决最高只能是 `CAUTION`。积雪或大风天会把手套、急救包单独列出。
 9. **补给按体重和线路估算**：按体重 + 负重、距离、爬升下降、行进时长、气温、湿度（热指数）和日照，算出要带多少水、多少克路粮（多日逐日列出，另算营地用水和正餐），并提示电解质、保温杯热水和途中补水。水壶/水袋总容量作为「水具」进入装备核查。所有用量都是按你本人体重算的每人用量；结伴时附「每重 / 轻 10 kg 增减多少」，同伴按自己体重换算。`profile.md` 没填体重时按 70 kg 估算并注明。
-10. **多日营地拆分与行后自校准**：按 `--camps` > GPX `<wpt>` 营地标记 > `--max-day-hours` 的优先级拆分多日行程，逐夜评估 20:00–07:00 营地气象；可用实测轨迹平滑校准 `pace_factor`。
+10. **途中补水、进食时间与余量**：GPX `<wpt>` 名称含「水源、取水、泉、溪、山庄、小卖部、补给」的点作为补水点，简报写「出发带 X L，在 km Y 补到 Z L」。从航点名推测的水源标「未确认」，水具容量仍按全天准备；用户用 `--water-sources` 确认过的水源，水具只需装下最长的一段。路粮按节点 ETA 每 1–1.5 h 排一次。独行、日落余量不足、积雪减速各让备用水加 0.25 L、应急粮加 200 kcal。`profile.md` 写了「易出汗」且 `water_factor` 还没校准时，饮水按 ×1.2 起算。
+11. **出行报备卡**：`trip_card` 给出线路、起点坐标、出发时间、最晚折返、预计下山和报警时间（预计下山 + 2 h，`--alert-buffer-h` 可改），是一段能直接转发的纯文本。独行必给，结伴可选。国内写 110 / 119 / 120，国外由 Agent 补当地电话。
+12. **多日营地拆分与行后自校准**：按 `--camps` > GPX `<wpt>` 营地标记 > `--max-day-hours` 的优先级拆分多日行程，逐夜评估 20:00–07:00 营地气象；可用实测轨迹平滑校准 `pace_factor`。
 
 ---
 
@@ -55,7 +57,7 @@ PDF 和 Markdown 降级版都按下面七节输出（风速统一 `m/s`）：
 2. **降水**：逐小时逐模型降水表（连续无降水的时段合并成一行）、「n/4 家报了」的结论句、冻毛毛雨/冻雨提示，以及单模型触发的说明（同一家模型、同一字段合并成一行，列出全部节点）。
 3. **节点速览**：各节点的到达时间、最坏体感、最坏阵风和路面状态，配海拔剖面图（标折返线和暗冰节点）。
 4. **风险与时间卡点**：最难路段、行前 48 h 地面状态（是预报还是实况会注明）、积雪配速修正、模型分歧大的时段，以及固定一句「出发前确认是否封山、是否禁止用火」。
-5. **补给**：每人饮水总量（含 0.5 L 余量）与路粮克数，多日逐日表和营地用量，以及估算依据（体重、负重）。
+5. **补给**：每人饮水总量（含 0.5 L 余量，独行 / 日落余量不足 / 积雪时上调）与路粮克数，多日逐日表和营地用量，估算依据（体重、负重），途中有水源时一句补水安排，以及一行进食时间点。
 6. **装备核查**：按 ❌ → ⚠️ → ✅ 排序，缺口附替代方案。
 7. **穿法**：行进层、山脊防风层、停歇保暖层的切换时机。
 
@@ -81,7 +83,8 @@ hiking-weather-check/
 ├── tests/
 │   ├── test_supply.py            # 补给估算与补给校准的离线单元测试
 │   ├── test_render.py            # 报告渲染辅助函数的离线单元测试
-│   └── test_heat.py              # 热指数、高温标签、湿度日晒补给与防晒装备的离线测试
+│   ├── test_heat.py              # 热指数、高温标签、湿度日晒补给与防晒装备的离线测试
+│   └── test_phase3.py            # 报备卡、补水计划、余量、进食时间与出汗体质的离线测试
 └── references/
     ├── risk_matrix.md            # 红绿灯标准、硬安全红线、单模型规则、积雪配速与场景修正系数
     ├── layering_guide.md         # 分层穿衣策略与装备核查口径
@@ -134,7 +137,7 @@ python3 scripts/analyze_route.py route /path/to/multi_day.gpx \
 - GPX 缺 `<ele>` 时自动用 DEM 补全海拔，并标注 `ele_source: "dem_fallback"`。
 - GPX 自带时间与按个人配速的估算相差超过 30% 时，标注 `gpx_time_suspect`。两步路等平台的计划轨迹常带假时间。
 - GPX 文件头 `<extensions>` 自带 `ElevationGain` / `Distance` / `TimeUsed`（两步路 GPSBabel 导出）时，读入 `meta.gpx_extensions`，报告关键数下方并列一行「轨迹自带 vs 脚本自算」。脚本爬升按 70 m 距离窗口平滑，和两步路自带值可差 3–4%；以自算值为准，文件值不参与裁决。
-- 常用参数：`--style day_light|multi_hut|heavy_camp`、`--party solo|group|beginner`、`--pace`（临时覆盖配速系数）、`--no-snow-pace`（关闭积雪减速）、`--use-gpx-time`、`--pack-kg`（本次背包总重，用于补给估算；默认 6 / 9 / 15 kg）。
+- 常用参数：`--style day_light|multi_hut|heavy_camp`、`--party solo|group|beginner`、`--pace`（临时覆盖配速系数）、`--no-snow-pace`（关闭积雪减速）、`--use-gpx-time`、`--pack-kg`（本次背包总重，用于补给估算；默认 6 / 9 / 15 kg）、`--name`（报备卡上的线路名，默认取 GPX 内的轨迹名）、`--water-sources 8.5,柿子林`（用户确认的途中水源，里程 km 或 `<wpt>` 名称）、`--alert-buffer-h 2`（报备卡报警缓冲小时）。
 
 `route` 输出里的主要字段：
 
@@ -147,6 +150,10 @@ python3 scripts/analyze_route.py route /path/to/multi_day.gpx \
 | `precip_timeline` | 出行日 06:00 到日落的逐小时逐模型降水，含位置、相态和结论句 |
 | `waypoints` | 各节点到达时间、中位数/最坏值、风险标签；`precip_window_mm` 是到达前后各 1 h 的累计降水；`heat_index_c`（热指数，≥ 27°C 才有值）、`rh_pct`、`shortwave_wm2`；`uv`（紫外线，只有 GFS） |
 | `supply_plan` | 每人饮水与路粮：逐日能量、水量、路粮克数，营地用量，总量与余量，估算依据和提醒。`per_10kg_body` 是体重每增减 10 kg 水（L）和食物（g）的增减量；`planned_for_calibrate` 是 `calibrate --water-planned-l` / `--food-planned-g` 要的计划量 |
+| `supply_plan.refill` | 途中水源（`sources`，各带 `confirmed`）、逐日出发带水量与补水量、需要的水具容量（`capacity_l`），`text` 是现成的一句话；没有水源时为 `null` |
+| `supply_plan.eat_schedule` | 进食时间点：时间、km、地点（落在关键节点时 `at_node` 为真）、kcal 和克数 |
+| `supply_plan.reserve_reasons` | 余量上调的原因（独行 / 日落余量不足 / 积雪减速） |
+| `trip_card` | 给留守人的报备卡：`required`（独行为真）、`alert_at`、`rescue_numbers`，完整纯文本在 `text` |
 | `gear_checklist` / `gear_status` | 装备清单、对照库存的状态，以及必带缺口导致的裁决上限 |
 | `meta.gpx_extensions` | GPX 文件自带的 `elevation_gain_m`（m）、`distance_m`（m）、`time_used_h`（h），读不到为 `null`，三项全无时 `present: false`；只作对照 |
 
@@ -244,7 +251,7 @@ python3 scripts/analyze_route.py calibrate --body-weight-kg 68 \
 
 计划量取自 `reports/<日期>_<线路名>.analysis.json` 里的 `supply_plan.planned_for_calibrate`。
 
-补给估算与校准的离线单元测试：`python3 -m unittest discover tests`。
+离线单元测试（补给、校准、高温、渲染、报备卡与补水）：`python3 -m unittest discover tests`。
 
 ---
 

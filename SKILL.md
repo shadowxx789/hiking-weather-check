@@ -23,7 +23,7 @@ description: 户外徒步气象风控与装备决策：基于 GPX 轨迹或单�
 优先从用户原话和 GPX 自动提取信息：
 - **必填核心**：有 GPX 文件路径（走 `route`），或有山峰坐标 + 实测最高海拔（走 `spot`）；以及目标日期（或对比天数）。
 - **单次出行场景（`trip_context`）**：`--style`（`day_light` / `multi_hut` / `heavy_camp`）、`--party`（`solo` / `group` / `beginner`）、`--start-time`（默认 `07:30`）、`--pack-kg`（本次背包总重，含水食；不给时按 style 默认 6 / 9 / 15 kg）。
-- **补给相关**：用户提到途中水源、山庄、小卖部时记下来，写进补给节的建议；不要为此单独追问。`spot` 模式用户说了计划走几小时时加 `--hours`，否则不出补给估算。
+- **补给相关**：用户提到途中水源、山庄、小卖部时，用 `--water-sources`（里程 km 或 GPX 航点名，逗号分隔）传给脚本，标为已确认；说不出位置的只写进补给节建议。不要为此单独追问。`spot` 模式用户说了计划走几小时时加 `--hours`，否则不出补给估算。
 - **日期缺失**：只发 GPX 不说日期时，先用一句话问出行日期，不要自己猜周末去跑。用户给了日期就按该日跑；换日期时整份重跑，不沿用旧日期结论。
 - **GPX 自带时间**：两步路等平台的计划轨迹时间戳常不可信，以脚本 `naismith_est_hours`（已乘 `pace_factor` 和积雪修正）为准，`gpx_recorded_hours` 仅作对照。`meta.gpx_time_suspect == true`（两者差 >30%）时，在报告里用一句话说明「轨迹自带时间不可信，已按个人配速估算」。
 - **GPX 自带里程/爬升**：两步路（GPSBabel 导出）等平台会在文件头 `<extensions>` 写 `ElevationGain`（m）、`Distance`（m）、`TimeUsed`（ms），脚本读到 `meta.gpx_extensions`（`elevation_gain_m` / `distance_m` / `time_used_h`，缺失或格式不对为 `null`；三项全缺时 `present: false`）。脚本爬升按 70 m 距离窗口平滑后累加，和两步路自带 `ElevationGain` 可差 3–4%。以 `route_summary` 的自算值为准；`gpx_extensions` 只在报告关键数下方并列一行对照，不参与裁决、配速和补给。用户问「为什么和两步路不一样」时用这句解释，不要改用文件值。
@@ -45,6 +45,10 @@ description: 户外徒步气象风控与装备决策：基于 GPX 轨迹或单�
   # 单日路线
   python3 scripts/analyze_route.py route /path/to/track.gpx \
     --date 2026-12-19 --start-time 07:30 --style day_light --party group
+
+  # 独行 + 用户确认的途中水源（km 或 GPX 航点名）；--name 是报备卡上的线路名
+  python3 scripts/analyze_route.py route /path/to/track.gpx \
+    --date 2026-12-19 --party solo --water-sources 8.5,柿子林 --name 牛王寨蝴蝶线
 
   # 多日重装/小屋（营地拆分优先级：--camps > GPX <wpt> 营地标记 > 按每日工时自动切分）
   python3 scripts/analyze_route.py route /path/to/multi_day.gpx \
@@ -80,7 +84,7 @@ description: 户外徒步气象风控与装备决策：基于 GPX 轨迹或单�
 
 ### 5. 写简报并渲染 PDF
 
-产出 PDF 简报，聊天里只发四行摘要 + PDF。版式有两个预设（手机版 / A4 打印版），渲染前先问用户要哪个，见下文「渲染 PDF」。PDF 和 Markdown 降级版共用下面的七节结构（短句直给、数字带单位、风速用 **m/s**）。
+产出 PDF 简报，聊天里只发四行摘要 + PDF（独行时再附报备卡，见下文「出行报备卡」）。版式有两个预设（手机版 / A4 打印版），渲染前先问用户要哪个，见下文「渲染 PDF」。PDF 和 Markdown 降级版共用下面的七节结构（短句直给、数字带单位、风速用 **m/s**）。
 
 > **硬安全护栏（Safety Floor）**：只要 `safety_override_alerts` 数组**非空**，必须在整份报告的**第一行**用醒目警示列出所有触发红线，严禁被个人偏好淡化或覆盖。
 >
@@ -129,8 +133,12 @@ description: 户外徒步气象风控与装备决策：基于 GPX 轨迹或单�
 - 多日：按 `days[]` 逐日列水和路粮；`camp` 非空时另列营地用水（L/晚）和正餐（g/晚）。
 - 注明估算依据：体重、负重。`body_weight_assumed` 或 `pack_assumed` 为真时写「按默认值估算」。
 - `notes` 照录（电解质、保温杯热水、≥ 3 L 时确认途中补水等）。
-- 你能补充的只有线路相关的事：途中水源或山庄（能补水就少背）、正午暴晒路段（建议在阴处歇、在那之前喝够；湿度和日晒已经算进饮水量，不要再额外加量）、何时吃（每 1–1.5 h 吃 150–250 kcal）。推测的水源要写「未确认」。
-- 水具容量已作为 `gear_checklist` 中的「水具」项进入装备核查，不要在补给节重复判 ✅ / ❌。
+- **余量**：`reserve_reasons` 非空时（独行、日落余量不足、积雪减速），备用水和应急粮已经上调。写一句「余量按独行上调到 X L / Y kcal」，不要自己再加。
+- **途中补水**：`supply_plan.refill.text` 非空时照录（「出发带 X L，在 km Y 补到 Z L」）。标「未确认」的水源取自轨迹航点名，原样保留「未确认」，并提醒确认前水具按全天容量准备。用户确认后加 `--water-sources` 重跑。`refill` 为 `null` 时写「沿线没有已知水源，水全程自带」。
+- **进食时间**：`supply_plan.eat_schedule` 是按节点 ETA 每 1–1.5 h 一次的进食点（时间、地点、kcal）。PDF 由脚本自动渲染成一行；Markdown 版写成一行「几点在哪儿吃约多少 kcal」，不另开章节。
+- **出汗体质**：`water_factor_source == "sweat_type"` 时，饮水按档案「易出汗」×1.2 起算，`notes` 里有说明，照录。已经校准过（`profile`）就不提。
+- 你能补充的只有线路相关的事：正午暴晒路段（建议在阴处歇、在那之前喝够；湿度和日晒已经算进饮水量，不要再额外加量）、脚本没识别到但用户提过的补水点。推测的水源要写「未确认」。
+- 水具容量已作为 `gear_checklist` 中的「水具」项进入装备核查（有已确认水源时只要求装下最长一段），不要在补给节重复判 ✅ / ❌。
 - 补给不参与裁决，但单日饮水超过水具容量且途中无水源时，在风险节写一句。
 
 #### 六、装备核查
@@ -145,6 +153,15 @@ description: 户外徒步气象风控与装备决策：基于 GPX 轨迹或单�
 动态 / 静态切换：行进层、暴露山脊防风层、停歇/垭口/营地静态保暖层分别在什么时候穿脱（依据 `references/layering_guide.md`）。
 
 > 末尾用一句话提醒：本判定不替代当地气象台官方预警（台风/暴雨/雷电/大风预警压过本地计算）与实地观察。
+
+#### 出行报备卡（`trip_card`）
+`route` 输出里的 `trip_card.text` 是一段给留守人的纯文本：线路、日期、人数、起点名和坐标、出发时间、最晚折返、预计下山，以及「几点还没收到消息就报警」（`alert_at` = 预计下山 + `--alert-buffer-h`，默认 2 h，暂定）。
+- **独行**（`trip_card.required == true`）：必须给。在聊天里四行摘要之后，单独放进一个代码块，说明「转发给留守的家人或朋友」。不放进 PDF。
+- **结伴**：可选。四行摘要后加半句「需要报备卡就说一声」，用户要了再发。
+- **救援电话**：起点在国内时文本里已写 110 / 119 / 120。`rescue_numbers_needed == true`（起点在国外）时，按当地补一个急救电话（如欧洲 112、美国 911），插在报警那一句里。景区有救援电话且你确实知道时可以加一行，不确定就不加。
+- 文本照录，不改时间。只改两处：线路名不对时用 `--name` 重跑；起点名只是「起点」时，可以按用户说的停车点或村名补上。
+- 裁决是 NO-GO 时仍然给报备卡，但在代码块前写一句「建议改期；如果坚持出发，用下面这段报备」。
+- `spot` 模式没有轨迹，不出报备卡；用户要时，按计划出发时间、行进小时和 `days[].sunset` 照上面的格式手写，并注明「按估算时长」。
 
 #### 渲染 PDF
 1. **先问版式**：渲染前用一句话问用户要哪种，不要自己替用户选：
@@ -178,6 +195,7 @@ description: 户外徒步气象风控与装备决策：基于 GPX 轨迹或单�
    - 降水一句话（几家报了、什么时段、什么相态）
    - 补给一句话（每人带多少水、多少克路粮，写成「每人，按你的 70 kg」；体重未填时写「每人，按默认 70 kg 估算」；结伴时加半句「同伴按自己体重换算」）
    - 封山 / 防火一句话：「出发前确认是否封山、是否禁止用火」
+   - 独行时，最后附报备卡代码块（见「出行报备卡」）
 5. **降级**：脚本退出码为 3（找不到 Chrome/Chromium 或转换失败）时，不发 PDF，改在聊天里按上面七节输出 Markdown 简报。用户明确要文字版时也走 Markdown。
 
 ### 6. 行前复跑
@@ -189,7 +207,7 @@ description: 户外徒步气象风控与装备决策：基于 GPX 轨迹或单�
 
 ### 冷启动自动建档
 当 `meta.profile_loaded == false` 时，先完整输出本次评估报告，然后在文末用 **3–4 个简短问题**引导用户建立本地档案：
-1. 平时配速节奏偏快、标准还是偏慢（含拍照休息）？希望日落前至少留多少分钟余量？体重大概多少 kg（用来算带多少水和吃的）？
+1. 平时配速节奏偏快、标准还是偏慢（含拍照休息）？希望日落前至少留多少分钟余量？体重大概多少 kg（用来算带多少水和吃的）？比一般人容易出汗吗？
 2. 个人舒适体感最低温和能接受的最大阵风大概是多少？有没有体验级一票否决项（如排斥白墙、泥泞或淋雨）？
 3. 常用核心服装与技术装备有哪些（硬壳、羽绒克重、冰爪、登山杖、水壶/水袋总容量、露营睡袋温标等）？
 
@@ -203,7 +221,8 @@ description: 户外徒步气象风控与装备决策：基于 GPX 轨迹或单�
 ### 行后复盘自校准
 当用户爬完后反馈实际耗时、实测 GPX、体感冷暖或新购装备时：
 - 运行 `python3 scripts/analyze_route.py calibrate --gpx <track.gpx> [--actual-hours H] --apply` 自动按指数平滑更新 `pace_factor`（及其他明确调整的硬参数），脚本只会替换顶部 JSON 代码块、完整保留下方 Markdown。
-- 用户说了实际喝了多少水、吃了多少路粮（或「水带少了/剩了一半」这类可换算成数的话）时，按「读取上一版结果」找到上次的 `.analysis.json`，取 `supply_plan.planned_for_calibrate` 的 `water_l` / `food_g` 作计划量（`spot` 取出行那天的 `days[].supply_plan`），运行 `calibrate --water-planned-l P --water-used-l U --food-planned-g P --food-used-g U --apply` 更新 `water_factor` / `food_factor`（计划量取法见 `references/supply_guide.md`）。只有一项就只传那一项；换算不出数字时先问一句。
+- 用户说了实际喝了多少水、吃了多少路粮（或「水带少了/剩了一半」这类可换算成数的话）时，按「读取上一版结果」找到上次的 `.analysis.json`，取 `supply_plan.planned_for_calibrate` 的 `water_l` / `food_g` 作计划量（`spot` 取出行那天的 `days[].supply_plan`），运行 `calibrate --water-planned-l P --water-used-l U --food-planned-g P --food-used-g U --apply` 更新 `water_factor` / `food_factor`（计划量取法见 `references/supply_guide.md`）。只有一项就只传那一项；换算不出数字时先问一句。`water_factor` 还没校准时，脚本从出汗体质的初始值（易出汗 1.2）开始平滑。
+- 用户说自己「特别能出汗」「比别人喝得多」但还没有实测数时，把档案「耐寒与出汗体质」改成「易出汗」，不要直接写 `water_factor`。有了实测再用 `calibrate` 写数字。
 - 体重变了用 `calibrate --body-weight-kg <kg> --apply` 更新。
 - 如有新购或淘汰装备，同步更新下方 Markdown 装备库存清单，并简短确认变更项。
 
@@ -213,10 +232,10 @@ description: 户外徒步气象风控与装备决策：基于 GPX 轨迹或单�
 
 - `scripts/analyze_route.py` —— 确定性计算引擎（Python 3.9+ 标准库，`route` / `spot` / `calibrate`）
 - `scripts/render_report.py` —— 把分析 JSON + brief 渲染成 PDF，含手机版 / A4 打印版两个预设（标准库 + 本机 Chrome headless；无 Chrome 时退回 Markdown）
-- `tests/` —— 离线单元测试（`test_supply.py` 补给估算与校准，`test_render.py` 报告辅助函数，`test_heat.py` 高温与湿度；`python3 -m unittest discover tests`）
+- `tests/` —— 离线单元测试（`test_supply.py` 补给估算与校准，`test_render.py` 报告辅助函数，`test_heat.py` 高温与湿度，`test_phase3.py` 报备卡、补水、余量与进食时间；`python3 -m unittest discover tests`）
 - `references/risk_matrix.md` —— 四层风控红绿灯标准、硬安全护栏与场景修正系数表
 - `references/layering_guide.md` —— 按温区（含 ≥ 25°C / 高湿）、阵风（m/s）、降水/暗冰的分层穿衣策略
-- `references/supply_guide.md` —— 按体重、负重、线路强度与气温估算饮水和食物的公式、系数与行后校准
+- `references/supply_guide.md` —— 按体重、负重、线路强度与气温估算饮水和食物的公式、系数，余量档位、途中补水、进食时间与行后校准
 - `references/profile_template.md` —— 冷启动建档用的个人画像模板
 - `references/open-meteo-api.md` —— Open-Meteo 接口约定与实测注意事项
 - `references/gpx-coordinates.md` —— GPX 坐标系 DEM 对照判定法与 GCJ-02 纠偏公式

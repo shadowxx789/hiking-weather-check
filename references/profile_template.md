@@ -11,7 +11,7 @@
   "max_gust_ms": 12.0,
   "mud_precip_48h_mm": 15.0,
   "body_weight_kg": null,
-  "water_factor": 1.0,
+  "water_factor": null,
   "food_factor": 1.0
 }
 ```
@@ -24,7 +24,7 @@
 - `max_gust_ms`：个人耐受最大阵风（m/s，默认 `12.0` ≈ 6 级风）。不能放宽超过硬安全红线。
 - `mud_precip_48h_mm`：过去 48 小时累计降水达到该毫米数即触发 `MUD_RISK` 泥泞提醒（默认 `15.0`）。
 - `body_weight_kg`：体重（kg），用于估算饮水和食物。`null` 时按 70 kg 估算，报告会注明。可用 `calibrate --body-weight-kg 68 --apply` 写入。
-- `water_factor` / `food_factor`：个人饮水、路粮倍率（默认 `1.0`，范围 0.5–2.0）。行后用实际喝掉的水、吃掉的路粮校准，见 `references/supply_guide.md`。
+- `water_factor` / `food_factor`：个人饮水、路粮倍率（范围 0.5–2.0）。`water_factor` 默认 `null`，表示还没校准：此时下方「耐寒与出汗体质」写「易出汗」按 1.2 估算，其余按 1.0。`food_factor` 默认 `1.0`。行后用实际喝掉的水、吃掉的路粮校准，见 `references/supply_guide.md`。
 
 ## 出行偏好与一票否决项
 
@@ -34,7 +34,7 @@
   - [ ] 排斥深度泥泞土路
   - [ ] 排斥连续中雨行进
   - [ ] 其他：
-- **耐寒与出汗体质**：易出汗 / 偏怕冷 / 常规
+- **耐寒与出汗体质**：易出汗 / 偏怕冷 / 常规（只留一个）
 
 ## 真实装备库存清单
 
