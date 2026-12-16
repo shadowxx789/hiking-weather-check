@@ -53,7 +53,7 @@ The agent clones the repo, runs the self-checks and checks your environment. The
 Both the PDF and the Markdown fallback use these seven sections (wind always in `m/s`):
 
 1. **Verdict and key numbers.** `GO` / `CAUTION` / `NO-GO`, a one-line conclusion and up to three reasons; distance/gain, ETA at the finish, latest turnaround, daylight margin. The number that drives the verdict is highlighted. Hard safety alerts go on the very first line.
-2. **Precipitation.** An hourly per-model table (dry stretches collapsed into one row), an "n of 4 models" summary, freezing-precipitation warnings and any single-model notes.
+2. **Precipitation.** An hourly per-model table (dry stretches collapsed into one row), an "n of 4 models" summary, freezing-precipitation warnings and any single-model notes (one line per model and field, listing every node it hit).
 3. **Waypoints.** Arrival time, worst feels-like temperature, worst gust and ground condition at each node, with an elevation profile marking the turnaround line and icy nodes.
 4. **Risks and time limits.** The hardest section, ground conditions in the 48 h before (marked as forecast or observed), the snow pace adjustment, periods where models disagree, and a fixed reminder to check for trail closures and fire bans before leaving.
 5. **Supplies.** Per-person total water (including a 0.5 L reserve) and grams of trail food, a per-day table and camp amounts on multi-day trips, and the body weight and pack weight used.
@@ -80,7 +80,8 @@ hiking-weather-check/
 │   ├── analyze_route.py          # Deterministic engine (Python 3.9+ stdlib; route / spot / calibrate)
 │   └── render_report.py          # Analysis JSON + brief → PDF, mobile / A4 presets (needs local Chrome/Chromium)
 ├── tests/
-│   └── test_supply.py            # Offline unit tests for the supply model and supply calibration
+│   ├── test_supply.py            # Offline unit tests for the supply model and supply calibration
+│   └── test_render.py            # Offline unit tests for report helpers
 └── references/
     ├── risk_matrix.md            # Traffic-light rules, hard alerts, single-model rule, snow pace, scenario factors
     ├── layering_guide.md         # Layering strategy and gear-check rules

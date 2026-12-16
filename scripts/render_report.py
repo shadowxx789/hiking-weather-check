@@ -95,6 +95,7 @@ PRESETS: Dict[str, Dict[str, Any]] = {
         "gear_cols": 1,
         "svg_w": 420, "svg_h": 200, "svg_font": 12,
         "max_pages": None,
+        "extra_css": "",
     },
     "a4": {
         "label": "A4 打印版",
@@ -105,6 +106,9 @@ PRESETS: Dict[str, Dict[str, Any]] = {
         "gear_cols": 2,
         "svg_w": 680, "svg_h": 190, "svg_font": 10,
         "max_pages": 2,
+        # Print density: tighter rows and headings so a single-day brief fits 2 pages
+        "extra_css": "th, td { padding:3px 4px; } h2 { margin:12px 0 6px; padding-bottom:3px; } "
+                     ".callout { padding:5px 9px; margin:4px 0; } .verdict { padding:8px 11px; margin:6px 0 8px; }",
     },
 }
 
@@ -323,6 +327,55 @@ def profile_svg(r: Dict[str, Any], waypoints: List[Dict[str, Any]], P: Dict[str,
     svg += "</svg>"
     svg += '<p class="cap"><span class="dot red"></span>暗冰 / 冻雨路段　<span class="dot"></span>其他节点</p>'
     return svg
+
+
+SEG_CN = {"morning": "上午", "afternoon": "午后", "night": "夜间"}
+
+
+def _single_model_records(r: Dict[str, Any]) -> List[Tuple[str, Dict[str, Any]]]:
+    """(where, record) for every single-model downgrade, in route / spot order."""
+    out: List[Tuple[str, Dict[str, Any]]] = []
+    wps = r.get("waypoints") or [w for d in r.get("days", []) for w in d.get("waypoints", [])]
+    for w in wps:
+        for a in w.get("single_model_alerts") or []:
+            out.append((short_where(w.get("label", "")), a))
+    for d in r.get("days", []):
+        for k, seg in (d.get("segments") or {}).items():
+            for a in seg.get("single_model_alerts") or []:
+                out.append(("%s %s" % (d["date"][5:], SEG_CN.get(k, k)), a))
+    return out
+
+
+def single_model_lines(r: Dict[str, Any]) -> List[str]:
+    """Merge single-model downgrades that share a field and model into one line:
+    every place is still named, with the worst reading and the other models' range.
+    Falls back to the script's per-node strings when no structured records exist."""
+    recs = _single_model_records(r)
+    if not recs:
+        return list(r.get("single_model_alerts") or [])
+    groups: Dict[Tuple[str, str], List[Tuple[str, Dict[str, Any]]]] = {}
+    for where, a in recs:
+        groups.setdefault((a.get("field", ""), "/".join(a.get("models") or [])), []).append((where, a))
+    lines = []
+    for (field, models), items in groups.items():
+        places = []
+        for where, _ in items:
+            if where not in places:
+                places.append(where)
+        if field == "visibility":
+            worst = min(a.get("value_m", 0) for _, a in items)
+            others: Dict[str, List[float]] = {}
+            for _, a in items:
+                for m, v in re.findall(r"(\w+) 最低 (\d+(?:\.\d+)?) m", a.get("others") or ""):
+                    others.setdefault(m, []).append(float(v))
+            rng = "，".join("%s 最低 %s m" % (m, ("%d" % min(v)) if min(v) == max(v) else "%d–%d" % (min(v), max(v)))
+                           for m, v in others.items())
+            lines.append("能见度 < 200 m 仅 %s 单模型触发，降为黄灯：%s（%s 最低 %d m%s）" % (
+                models, "、".join(places), models, worst, "；" + rng if rng else ""))
+        else:
+            worst = max(a.get("value", 0) for _, a in items)
+            lines.append("CAPE 仅 %s 单模型触发，降为黄灯：%s（最高 %d J/kg）" % (models, "、".join(places), worst))
+    return lines
 
 
 def _hour_has_precip(h: Dict[str, Any]) -> bool:
@@ -559,9 +612,10 @@ ul { margin:4px 0; padding-left:18px; } li { margin:3px 0; }
 .gear .mk { margin-right:6px; }
 .day { border:1px solid #e3e8ec; border-radius:6px; padding:6px 9px; margin:0 0 6px; break-inside:avoid; }
 .day p { margin:2px 0; } .seg { display:inline-block; min-width:2.6em; color:#5f6d75; }
+%(extra)s
 .foot { color:#8a97a0; font-size:%(tiny)spt; margin-top:16px; border-top:1px solid #e3e8ec; padding-top:6px; }
 """ % {
-        "page": P["page"], "body": P["body_pt"], "table": P["table_pt"], "kpi_cols": P["kpi_cols"],
+        "page": P["page"], "extra": P["extra_css"], "body": P["body_pt"], "table": P["table_pt"], "kpi_cols": P["kpi_cols"],
         "h1": P["body_pt"] + 7, "h2": P["body_pt"] + 2, "small": P["body_pt"] - 1.5, "tiny": P["body_pt"] - 2.5,
         "badge": P["body_pt"] + 1, "headline": P["body_pt"] + 2, "kpi": P["body_pt"] + 3,
     }
@@ -577,7 +631,7 @@ def build_html(r: Dict[str, Any], b: Dict[str, Any], preset: str) -> str:
     sub = "出行日 %s · 生成于 %s" % (date_s, datetime.date.today().isoformat())
     if b.get("subtitle"):
         sub += " · " + b["subtitle"]
-    single = r.get("single_model_alerts") or []
+    single = single_model_lines(r)
 
     parts = ["<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width'>"
              "<style>%s</style></head><body>" % css(P)]

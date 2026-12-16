@@ -84,7 +84,7 @@ description: 户外徒步气象风控与装备决策：基于 GPX 轨迹或单�
 
 > **硬安全护栏（Safety Floor）**：只要 `safety_override_alerts` 数组**非空**，必须在整份报告的**第一行**用醒目警示列出所有触发红线，严禁被个人偏好淡化或覆盖。
 >
-> **单模型触发（`single_model_alerts`）**：`visibility`、`cape`、`freezing_level_height` 只有两家模型给值。脚本规定：有值模型 ≤2 家且只有 1 家越过红线阈值时，不进 `safety_override_alerts`，改打黄灯标签（`LOW_VISIBILITY_SINGLE_MODEL` / `CONVECTIVE_SINGLE_MODEL`），并在 `single_model_alerts` 写明是哪家、另一家读数多少。报告里照录这句话，不要自行升回红线，也不要省略。≥2 家同时越线才是红线。
+> **单模型触发（`single_model_alerts`）**：`visibility`、`cape`、`freezing_level_height` 只有两家模型给值。脚本规定：有值模型 ≤2 家且只有 1 家越过红线阈值时，不进 `safety_override_alerts`，改打黄灯标签（`LOW_VISIBILITY_SINGLE_MODEL` / `CONVECTIVE_SINGLE_MODEL`），并在 `single_model_alerts` 写明是哪家、另一家读数多少。报告里照录这句话，不要自行升回红线，也不要省略。同一字段、同一家模型在多个节点（或多个时段）触发时合并成一行：列出全部节点、该模型最低读数和另一家读数范围（PDF 渲染时自动合并，Markdown 版照此写）。≥2 家同时越线才是红线。
 
 > **用户口头补充装备时**：直接 patch `profile.md` 下方「真实装备库存清单」对应行（顶部 JSON 不动），格式固定为 `- 名称：有 / 暂无 / 未写（备注）`，名称用清单里已有的固定词。回复里一句话列出改动，并按新库存重跑脚本判装备缺口与裁决。
 
@@ -210,7 +210,7 @@ description: 户外徒步气象风控与装备决策：基于 GPX 轨迹或单�
 
 - `scripts/analyze_route.py` —— 确定性计算引擎（Python 3.9+ 标准库，`route` / `spot` / `calibrate`）
 - `scripts/render_report.py` —— 把分析 JSON + brief 渲染成 PDF，含手机版 / A4 打印版两个预设（标准库 + 本机 Chrome headless；无 Chrome 时退回 Markdown）
-- `tests/test_supply.py` —— 补给估算与补给校准的离线单元测试（`python3 -m unittest discover tests`）
+- `tests/` —— 离线单元测试（`test_supply.py` 补给估算与校准，`test_render.py` 报告辅助函数；`python3 -m unittest discover tests`）
 - `references/risk_matrix.md` —— 四层风控红绿灯标准、硬安全护栏与场景修正系数表
 - `references/layering_guide.md` —— 按温区、阵风（m/s）、降水/暗冰的分层穿衣策略
 - `references/supply_guide.md` —— 按体重、负重、线路强度与气温估算饮水和食物的公式、系数与行后校准
