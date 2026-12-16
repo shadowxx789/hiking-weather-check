@@ -43,7 +43,7 @@ The agent clones the repo, runs the self-checks and checks your environment. The
 5. **Hard safety alerts can't be overridden.** Personal settings can only tighten thresholds. They can't silence fatal-level alerts: thunderstorms, extreme gusts, severe wet-cold hypothermia, visibility < 200 m, flash-flood rainfall, extreme camp nights. For fields only two models provide (visibility, CAPE, freezing level), a single model crossing the line becomes a yellow warning that names the model; it takes two models to trigger a red alert.
 6. **Snow cover slows the ETA.** Pace is slowed in tiers based on snowfall in the 48 h before the trip, and the latest turnaround is recalculated. `--no-snow-pace` turns this off.
 7. **Gear checked against what you actually own.** Each item in `profile.md` is marked 有 (have) / 暂无 (don't have) / 未写 (not recorded), and the script turns that into ✅ / ⚠️ / ❌. If a required item is "don't have", the verdict is capped at `CAUTION`. On snowy or windy days, gloves and the first-aid kit are listed on their own.
-8. **Water and food sized to you and the route.** Body weight + pack, distance, gain and loss, hours on the move and temperature give litres of water and grams of trail food (per day on multi-day trips, plus camp water and meals), with reminders for electrolytes, a hot-water flask and refilling on the way. Bottle / bladder capacity is checked as the "水具" gear item. Without a body weight in `profile.md`, 70 kg is assumed and the brief says so.
+8. **Water and food sized to you and the route.** Body weight + pack, distance, gain and loss, hours on the move and temperature give litres of water and grams of trail food (per day on multi-day trips, plus camp water and meals), with reminders for electrolytes, a hot-water flask and refilling on the way. Bottle / bladder capacity is checked as the "水具" gear item. All amounts are per person, for your own body weight; on group trips the brief adds how much to add or subtract per 10 kg so companions can scale to their own weight. Without a body weight in `profile.md`, 70 kg is assumed and the brief says so.
 9. **Multi-day trips and post-hike calibration.** Multi-day routes are split by `--camps` > GPX `<wpt>` camp markers > `--max-day-hours`, and each camp night (20:00–07:00) is evaluated separately. A recorded track recalibrates `pace_factor` with exponential smoothing.
 
 ---
@@ -55,8 +55,8 @@ Both the PDF and the Markdown fallback use these seven sections (wind always in 
 1. **Verdict and key numbers.** `GO` / `CAUTION` / `NO-GO`, a one-line conclusion and up to three reasons; distance/gain, ETA at the finish, latest turnaround, daylight margin. The number that drives the verdict is highlighted. Hard safety alerts go on the very first line.
 2. **Precipitation.** An hourly per-model table (dry stretches collapsed into one row), an "n of 4 models" summary, freezing-precipitation warnings and any single-model notes.
 3. **Waypoints.** Arrival time, worst feels-like temperature, worst gust and ground condition at each node, with an elevation profile marking the turnaround line and icy nodes.
-4. **Risks and time limits.** The hardest section, ground conditions in the 48 h before (marked as forecast or observed), the snow pace adjustment and periods where models disagree.
-5. **Supplies.** Total water (including a 0.5 L reserve) and grams of trail food, a per-day table and camp amounts on multi-day trips, and the body weight and pack weight used.
+4. **Risks and time limits.** The hardest section, ground conditions in the 48 h before (marked as forecast or observed), the snow pace adjustment, periods where models disagree, and a fixed reminder to check for trail closures and fire bans before leaving.
+5. **Supplies.** Per-person total water (including a 0.5 L reserve) and grams of trail food, a per-day table and camp amounts on multi-day trips, and the body weight and pack weight used.
 6. **Gear check.** Sorted ❌ → ⚠️ → ✅, with a workaround for each gap.
 7. **Layering.** When to switch between the moving layer, the ridge wind layer and the static warm layer.
 
@@ -79,6 +79,8 @@ hiking-weather-check/
 ├── scripts/
 │   ├── analyze_route.py          # Deterministic engine (Python 3.9+ stdlib; route / spot / calibrate)
 │   └── render_report.py          # Analysis JSON + brief → PDF, mobile / A4 presets (needs local Chrome/Chromium)
+├── tests/
+│   └── test_supply.py            # Offline unit tests for the supply model and supply calibration
 └── references/
     ├── risk_matrix.md            # Traffic-light rules, hard alerts, single-model rule, snow pace, scenario factors
     ├── layering_guide.md         # Layering strategy and gear-check rules
@@ -93,7 +95,7 @@ Your private data (shared by every agent, never overwritten by skill updates):
 ```text
 ~/.config/hiking-weather-check/
 ├── profile.md                    # Hard parameters (incl. body weight, supply factors) in a top JSON block + preferences and gear list in Markdown
-├── reports/                      # PDF briefs: <date>_<route>_手机版.pdf (mobile) / _A4.pdf
+├── reports/                      # PDF briefs: <date>_<route>_手机版.pdf (mobile) / _A4.pdf, plus the run's <date>_<route>.analysis.json / .brief.json
 └── cache/
     ├── forecast/                 # Forecast responses by grid + date + models (TTL 2 h)
     └── dem/                      # DEM elevation lists (TTL 24 h)
@@ -142,7 +144,7 @@ Main fields in the `route` output:
 | `past_48h_ground` | Precipitation, snowfall, minimum temperature and surface flags for the 48 h before; `is_forecast` means it's mostly forecast |
 | `precip_timeline` | Hourly per-model precipitation from 06:00 to sunset on the trip day, with position, phase and a summary sentence |
 | `waypoints` | Arrival time, median / worst case and risk flags per node; `precip_window_mm` is the total for arrival ±1 h |
-| `supply_plan` | Water and food: per-day energy, litres, grams of trail food, camp amounts, totals with reserves, the basis used and reminders |
+| `supply_plan` | Per-person water and food: per-day energy, litres, grams of trail food, camp amounts, totals with reserves, the basis used and reminders. `per_10kg_body` is the change in water (L) and food (g) per 10 kg of body weight; `planned_for_calibrate` holds the planned amounts that `calibrate --water-planned-l` / `--food-planned-g` expect |
 | `gear_checklist` / `gear_status` | Gear list, status against your inventory, and the verdict cap caused by required gaps |
 
 ### 2. Single point, compare days (`spot` mode)
@@ -220,6 +222,7 @@ python3 scripts/render_report.py /tmp/analysis.json --brief /tmp/brief.json --na
 - `--preset` is `mobile` (default), `a4` or `both`; `--out-dir` changes the output folder; `--chrome` or the `CHROME_PATH` environment variable sets the browser path.
 - The brief is a short JSON the agent writes (verdict, one-line conclusion, reasons, risks, supply advice, gear, layering). Fields and length limits are documented at the top of `scripts/render_report.py`. Without `--brief`, only the data sections are rendered and gear is listed by the script's own status.
 - Fields over the length limit are cut and listed in `warnings` in the returned JSON. The A4 preset returns a `warning` if it runs past 2 pages.
+- The analysis JSON and brief are copied next to the PDF as `<date>_<route>.analysis.json` / `.brief.json` (paths in `saved`). Post-hike calibration and rerun comparison read the previous run from there. Re-rendering the same date and route overwrites them.
 - Without Chrome/Chromium, or if conversion fails, the exit code is 3. The HTML is still written and the agent sends a Markdown brief instead.
 
 ### 4. Profile setup and post-hike calibration (`calibrate` mode)
@@ -235,6 +238,10 @@ python3 scripts/analyze_route.py calibrate --gpx /path/to/actual.gpx --apply
 python3 scripts/analyze_route.py calibrate --body-weight-kg 68 \
   --water-planned-l 2.7 --water-used-l 3.2 --food-planned-g 470 --food-used-g 350 --apply
 ```
+
+The planned amounts come from `supply_plan.planned_for_calibrate` in the saved `reports/<date>_<route>.analysis.json`.
+
+Offline unit tests for the supply model and calibration: `python3 -m unittest discover tests`.
 
 ---
 

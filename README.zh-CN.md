@@ -41,7 +41,7 @@ Agent 会自己完成克隆、自检和环境检查，具体步骤写在 [`INSTA
 5. **硬安全红线不可覆盖**：个人偏好只能收紧阈值，不能放过致命级红线（强雷暴、极端阵风、强湿冷失温、能见度 < 200 m、暴雨山洪、营地夜间极端天气）。能见度、CAPE、冻结层这类只有两家模型给值的字段，单家越线降为黄灯并注明是哪家，两家都越线才算红线。
 6. **积雪减速计入 ETA**：按行前 48 h 降雪分档放慢配速，最晚折返时间随之重算；也可以用 `--no-snow-pace` 关闭。
 7. **装备对照你的真实库存**：`profile.md` 里每件装备标「有 / 暂无 / 未写」，脚本据此给出 ✅ / ⚠️ / ❌。必带项是「暂无」时，裁决最高只能是 `CAUTION`。积雪或大风天会把手套、急救包单独列出。
-8. **补给按体重和线路估算**：按体重 + 负重、距离、爬升下降、行进时长和气温，算出要带多少水、多少克路粮（多日逐日列出，另算营地用水和正餐），并提示电解质、保温杯热水和途中补水。水壶/水袋总容量作为「水具」进入装备核查。`profile.md` 没填体重时按 70 kg 估算并注明。
+8. **补给按体重和线路估算**：按体重 + 负重、距离、爬升下降、行进时长和气温，算出要带多少水、多少克路粮（多日逐日列出，另算营地用水和正餐），并提示电解质、保温杯热水和途中补水。水壶/水袋总容量作为「水具」进入装备核查。所有用量都是按你本人体重算的每人用量；结伴时附「每重 / 轻 10 kg 增减多少」，同伴按自己体重换算。`profile.md` 没填体重时按 70 kg 估算并注明。
 9. **多日营地拆分与行后自校准**：按 `--camps` > GPX `<wpt>` 营地标记 > `--max-day-hours` 的优先级拆分多日行程，逐夜评估 20:00–07:00 营地气象；可用实测轨迹平滑校准 `pace_factor`。
 
 ---
@@ -53,8 +53,8 @@ PDF 和 Markdown 降级版都按下面七节输出（风速统一 `m/s`）：
 1. **裁决与关键数**：`GO` / `CAUTION` / `NO-GO`、一句话结论和最多三条原因；距离/爬升、预计到终点、最晚折返、日落余量，决定裁决的那个数会高亮。命中硬安全红线时排在全文第一行。
 2. **降水**：逐小时逐模型降水表（连续无降水的时段合并成一行）、「n/4 家报了」的结论句、冻毛毛雨/冻雨提示，以及单模型触发的说明。
 3. **节点速览**：各节点的到达时间、最坏体感、最坏阵风和路面状态，配海拔剖面图（标折返线和暗冰节点）。
-4. **风险与时间卡点**：最难路段、行前 48 h 地面状态（是预报还是实况会注明）、积雪配速修正、模型分歧大的时段。
-5. **补给**：饮水总量（含 0.5 L 余量）与路粮克数，多日逐日表和营地用量，以及估算依据（体重、负重）。
+4. **风险与时间卡点**：最难路段、行前 48 h 地面状态（是预报还是实况会注明）、积雪配速修正、模型分歧大的时段，以及固定一句「出发前确认是否封山、是否禁止用火」。
+5. **补给**：每人饮水总量（含 0.5 L 余量）与路粮克数，多日逐日表和营地用量，以及估算依据（体重、负重）。
 6. **装备核查**：按 ❌ → ⚠️ → ✅ 排序，缺口附替代方案。
 7. **穿法**：行进层、山脊防风层、停歇保暖层的切换时机。
 
@@ -77,6 +77,8 @@ hiking-weather-check/
 ├── scripts/
 │   ├── analyze_route.py          # 确定性计算引擎（纯 Python 3.9+ 标准库，route / spot / calibrate）
 │   └── render_report.py          # 分析 JSON + brief → PDF，手机版 / A4 两个预设（需本机 Chrome/Chromium）
+├── tests/
+│   └── test_supply.py            # 补给估算与补给校准的离线单元测试
 └── references/
     ├── risk_matrix.md            # 红绿灯标准、硬安全红线、单模型规则、积雪配速与场景修正系数
     ├── layering_guide.md         # 分层穿衣策略与装备核查口径
@@ -91,7 +93,7 @@ hiking-weather-check/
 ```text
 ~/.config/hiking-weather-check/
 ├── profile.md                    # 顶部 JSON 硬参数（含体重、补给倍率）+ 下方 Markdown 偏好与三态装备清单
-├── reports/                      # PDF 简报：<日期>_<线路名>_手机版.pdf / _A4.pdf
+├── reports/                      # PDF 简报：<日期>_<线路名>_手机版.pdf / _A4.pdf，以及同名 .analysis.json / .brief.json
 └── cache/
     ├── forecast/                 # 按「网格 + 日期 + 模型」缓存的预报响应（TTL 2 小时）
     └── dem/                      # DEM 高程列表（TTL 24 小时）
@@ -140,7 +142,7 @@ python3 scripts/analyze_route.py route /path/to/multi_day.gpx \
 | `past_48h_ground` | 行前 48 h 降水、降雪、最低温、路面标签；`is_forecast` 表示这段大部分是预报 |
 | `precip_timeline` | 出行日 06:00 到日落的逐小时逐模型降水，含位置、相态和结论句 |
 | `waypoints` | 各节点到达时间、中位数/最坏值、风险标签；`precip_window_mm` 是到达前后各 1 h 的累计降水 |
-| `supply_plan` | 饮水与路粮：逐日能量、水量、路粮克数，营地用量，总量与余量，估算依据和提醒 |
+| `supply_plan` | 每人饮水与路粮：逐日能量、水量、路粮克数，营地用量，总量与余量，估算依据和提醒。`per_10kg_body` 是体重每增减 10 kg 水（L）和食物（g）的增减量；`planned_for_calibrate` 是 `calibrate --water-planned-l` / `--food-planned-g` 要的计划量 |
 | `gear_checklist` / `gear_status` | 装备清单、对照库存的状态，以及必带缺口导致的裁决上限 |
 
 ### 2. 无轨迹单点多日挑窗口（`spot` 模式）
@@ -218,6 +220,7 @@ python3 scripts/render_report.py /tmp/analysis.json --brief /tmp/brief.json --na
 - `--preset` 可选 `mobile`（默认）、`a4`、`both`；`--out-dir` 改输出目录；`--chrome` 或环境变量 `CHROME_PATH` 指定浏览器路径。
 - brief 是 Agent 写的一份短 JSON（裁决、一句话结论、原因、风险、补给建议、装备、穿法），字段和字数上限见 `scripts/render_report.py` 文件头。不传 `--brief` 时只渲染数据部分，装备按脚本判定的状态列出。
 - 超长字段会被截断，并在返回 JSON 的 `warnings` 里列出。A4 版超过 2 页时返回 `warning`。
+- 分析 JSON 和 brief 会复制到 PDF 旁边，命名为 `<日期>_<线路名>.analysis.json` / `.brief.json`（路径在返回 JSON 的 `saved`）。行后校准和复跑对比从这里读上一版；同日期同线路再渲染会覆盖。
 - 找不到 Chrome/Chromium 或转换失败时退出码为 3，HTML 仍会写出，Agent 改发 Markdown 简报。
 
 ### 4. 冷启动建档与行后自校准（`calibrate` 模式）
@@ -233,6 +236,10 @@ python3 scripts/analyze_route.py calibrate --gpx /path/to/actual.gpx --apply
 python3 scripts/analyze_route.py calibrate --body-weight-kg 68 \
   --water-planned-l 2.7 --water-used-l 3.2 --food-planned-g 470 --food-used-g 350 --apply
 ```
+
+计划量取自 `reports/<日期>_<线路名>.analysis.json` 里的 `supply_plan.planned_for_calibrate`。
+
+补给估算与校准的离线单元测试：`python3 -m unittest discover tests`。
 
 ---
 

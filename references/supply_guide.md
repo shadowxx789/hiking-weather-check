@@ -2,7 +2,7 @@
 
 `scripts/analyze_route.py` 按体重、负重、线路强度和气温，确定性算出 `supply_plan`。Agent 照录数字，只补充线路相关的建议（途中水源、山庄补给、冬季保温）。
 
-所有系数都是暂定的经验值，没有用个人实测校准过。行后用 `calibrate` 把 `water_factor` / `food_factor` 调成个人值（见文末）。
+所有数字都是**每人**用量，按 `profile.md` 里用户本人的体重算（`supply_plan.per_person == true`）。所有系数都是暂定的经验值，没有用个人实测校准过。行后用 `calibrate` 把 `water_factor` / `food_factor` 调成个人值（见文末）。
 
 ---
 
@@ -62,7 +62,19 @@ E = (体重 + 负重) × (0.6 × km + 1.0 × 爬升/100 m + 0.3 × 下降/100 m)
 - 行进中少量多次，大约每 1–1.5 h 吃 150–250 kcal，比午饭一次吃很多更不容易掉体能。
 - 400 kcal 应急路粮放在包里单独的位置，计划内不吃。
 
-## 五、提醒规则（`notes`）
+## 五、按体重换算（同伴用）
+
+能量、饮水、路粮都和体重成线性关系，`supply_plan.per_10kg_body` 给出体重每增减 10 kg，总饮水（L）和总食物（g，含营地正餐）各增减多少：
+
+```
+per_10kg_body.water_l = Σ每日 ∂E/∂体重 × 10 × 1.2 ml/kcal × 气温系数 × water_factor（× 高海拔系数）
+per_10kg_body.food_g  = (Σ每日 ∂E/∂体重 × 0.5 + 18 × 晚数) × 10 × food_factor ÷ 4 kcal/g
+其中 ∂E/∂体重 = (0.6 × km + 1.0 × 爬升/100 m + 0.3 × 下降/100 m) × 1.2 + 1.0 × 行进小时（体感 ≤ 0°C 再 × 1.1）
+```
+
+负重不变时这个系数准确；同伴负重不同、个人倍率不同则只是近似。`--party group` / `beginner` 时 `notes` 写一条「以上为每人用量（按 X kg）；同伴按自己体重换算：每重 / 轻 10 kg，水约 ±Y L、食物约 ±Z g」。
+
+## 六、提醒规则（`notes`）
 
 | 条件 | 提醒 |
 | :--- | :--- |
@@ -71,10 +83,11 @@ E = (体重 + 负重) × (0.6 × km + 1.0 × 爬升/100 m + 0.3 × 下降/100 m)
 | 最低气温 ≤ 0°C 或体感 ≤ -5°C | 至少 0.5 L 装保温杯热水；软水袋吸管易冻 |
 | 海拔 > 3500 m | 饮水上调 20% |
 | 多日行程 | 按单日量分段补给，按水源位置决定每天背多少 |
+| `party` 为 `group` / `beginner` | 用量为每人，同伴按 `per_10kg_body` 换算 |
 
 `gear_checklist` 会加一项「水具（单日容量 ≥ X L）」（`needs: 水具`），多日或露营时再加「净水片/滤水器」（`needs: 净水`），与其他装备一样按库存判 ✅ / ⚠️ / ❌。
 
-## 六、行后校准
+## 七、行后校准
 
 用户反馈实际喝了多少水、吃了多少路粮时：
 
@@ -84,7 +97,7 @@ python3 scripts/analyze_route.py calibrate \
   --food-planned-g 470 --food-used-g 350 --apply
 ```
 
-- `planned` 填上次简报里的计划量：饮水取 `supply_plan.days[].water_l` 之和（不含 0.5 L 余量），路粮取 `days[].trail_food_g` 之和。
+- `planned` 填上次简报里的计划量：直接取 `supply_plan.planned_for_calibrate` 的 `water_l` / `food_g`（即 `days[].water_l` 之和，不含 0.5 L 余量；`days[].trail_food_g` 之和，不含营地正餐和应急）。上次的分析 JSON 在 `reports/<日期>_<线路名>.analysis.json`，由 `render_report.py` 渲染时保存。
 - `used` 只算实际喝掉、吃掉的，不算带回来的。
 - 新倍率 = 旧倍率与实测倍率按 `--alpha`（默认 0.5）指数平滑，限制在 0.5–2.0。
 - 用户直接说「我比一般人能喝」之类时，可以用 `--water-factor 1.2` 直接设定。

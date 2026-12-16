@@ -2710,9 +2710,12 @@ def build_supply_plan(
     days: List[Dict[str, Any]],
     nights: int,
     high_altitude: bool,
+    party: str = "group",
 ) -> Dict[str, Any]:
     """
-    Deterministic water / food estimate per hiking day, scaled by body weight + pack.
+    Deterministic per-person water / food estimate per hiking day, scaled by body weight + pack.
+    per_10kg_body gives how much water / food changes per 10 kg of body weight, so
+    companions can scale the amounts to their own weight.
       energy = (body + pack) x (0.6/km + 1.0/100 m up + 0.3/100 m down) x 1.2 terrain
                + body x 1.0 kcal/kg/h resting      (x1.1 when median feels-like <= 0 C)
       water  = energy x 1.2 ml/kcal x temp factor x water_factor (+0.5 L reserve once)
@@ -2731,6 +2734,8 @@ def build_supply_plan(
     day_out: List[Dict[str, Any]] = []
     tot_water = 0.0
     tot_trail_kcal = 0.0
+    d_water_per_kg = 0.0       # d(total water L) / d(body kg); everything is linear in body weight
+    d_trail_kcal_per_kg = 0.0
     any_cold = False
     hot = False
     for d in days:
@@ -2742,17 +2747,23 @@ def build_supply_plan(
                 + KCAL_PER_KG_100M_DOWN * float(d.get("loss_m") or 0.0) / 100.0
             ) * TRAIL_TERRAIN
             energy = mass * per_kg + body * 1.0 * h
+            d_energy = per_kg + 1.0 * h
         else:
             energy = mass * SPOT_KCAL_PER_KG_H * h
+            d_energy = SPOT_KCAL_PER_KG_H * h
         app = d.get("min_apparent_c")
         if app is not None and app <= 0.0:
             energy *= COLD_ENERGY_MULT
+            d_energy *= COLD_ENERGY_MULT
         tref = d.get("temp_ref_c")
         tf = _water_temp_factor(tref)
-        water_l = energy * WATER_ML_PER_KCAL / 1000.0 * tf * wf * (HIGH_ALT_WATER_MULT if high_altitude else 1.0)
+        water_per_kcal = WATER_ML_PER_KCAL / 1000.0 * tf * wf * (HIGH_ALT_WATER_MULT if high_altitude else 1.0)
+        water_l = energy * water_per_kcal
         trail_kcal = energy * TRAIL_FOOD_FRACTION * ff
         tot_water += water_l
         tot_trail_kcal += trail_kcal
+        d_water_per_kg += d_energy * water_per_kcal
+        d_trail_kcal_per_kg += d_energy * TRAIL_FOOD_FRACTION * ff
         if (d.get("min_temp_c") is not None and d["min_temp_c"] <= 0.0) or (app is not None and app <= -5.0):
             any_cold = True
         if tref is not None and tref >= 25.0:
@@ -2792,11 +2803,19 @@ def build_supply_plan(
     }
     if camp_obj:
         totals["camp_water_l"] = round(CAMP_WATER_L_PER_NIGHT * nights, 1)
+    d_food_kcal_per_kg = d_trail_kcal_per_kg + (CAMP_MEAL_KCAL_PER_KG * ff * nights if nights > 0 else 0.0)
+    per_10kg = {
+        "water_l": round(d_water_per_kg * 10.0, 1),
+        "food_g": int(round(d_food_kcal_per_kg * 10.0 / FOOD_KCAL_PER_G, -1)),
+    }
 
     electrolytes = hot or any(x["hours"] >= 4.0 for x in day_out)
     notes: List[str] = []
     if bw_assumed:
         notes.append("profile.md 未填体重，按 %d kg 估算" % DEFAULT_BODY_WEIGHT_KG)
+    if party in ("group", "beginner"):
+        notes.append("以上为每人用量（按 %g kg）；同伴按自己体重换算：每重 / 轻 10 kg，水约 ±%g L、食物约 ±%d g"
+                     % (body, per_10kg["water_l"], per_10kg["food_g"]))
     if pack_assumed:
         notes.append("负重按 %s 默认 %.0f kg 估算（--pack-kg 可改）" % (style, pack))
     if len(day_out) == 1 and max_day_water + RESERVE_WATER_L >= 3.0:
@@ -2821,9 +2840,16 @@ def build_supply_plan(
         "pack_assumed": pack_assumed,
         "water_factor": wf,
         "food_factor": ff,
+        "per_person": True,
+        "per_10kg_body": per_10kg,
         "days": day_out,
         "camp": camp_obj,
         "totals": totals,
+        # What calibrate --water-planned-l / --food-planned-g expect (no reserves, no camp)
+        "planned_for_calibrate": {
+            "water_l": round(sum(x["water_l"] for x in day_out), 1),
+            "food_g": sum(x["trail_food_g"] for x in day_out),
+        },
         "max_day_water_l": round(max_day_water + RESERVE_WATER_L, 1),
         "electrolytes": electrolytes,
         "hot_drink": any_cold,
@@ -3127,6 +3153,7 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
             [d.pop("_supply") for d in days_out],
             nights=len(camp_nights_all),
             high_altitude=high_altitude,
+            party=args.party,
         )
         gear_checklist = build_gear_checklist(
             style=args.style,
@@ -3323,6 +3350,7 @@ def run_route(args: argparse.Namespace) -> Dict[str, Any]:
         [supply_day_stats(waypoints_out, 1, cum_hours[-1], cum_m[-1] / 1000.0, ele_gain, ele_loss)],
         nights=1 if camp_night_obj is not None else 0,
         high_altitude=high_altitude,
+        party=args.party,
     )
 
     gear_checklist = build_gear_checklist(
@@ -3626,6 +3654,7 @@ def run_spot(args: argparse.Namespace) -> Dict[str, Any]:
                 [supply_day_stats([segments_out["morning"], segments_out["afternoon"]], 1, args.hours)],
                 nights=0,
                 high_altitude=high_altitude,
+                party=args.party,
             )
         days_out.append(day_entry)
 

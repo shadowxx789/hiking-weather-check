@@ -17,6 +17,10 @@ the analyze JSON. Judgement text comes from a brief JSON written by the agent.
 Length limits keep the verdict block compact; longer text is cut with "…" and
 reported in "warnings".
 
+The analysis JSON and brief are copied next to the PDF as
+<date>_<route>.analysis.json / .brief.json (paths in "saved"), so post-hike
+calibration and rerun comparison can read the previous run from reports/.
+
 Brief JSON (only verdict is required):
 {
   "title": "示例山 · 环线",                       # <= 24 chars
@@ -397,7 +401,7 @@ def spot_table(r: Dict[str, Any]) -> str:
 
 
 def _supply_basis(sp: Dict[str, Any]) -> str:
-    return "按体重 %g kg%s、负重 %g kg%s 估算%s。" % (
+    return "每人用量，按体重 %g kg%s、负重 %g kg%s 估算%s。" % (
         sp.get("body_weight_kg"), "（默认）" if sp.get("body_weight_assumed") else "",
         sp.get("pack_kg"), "（默认）" if sp.get("pack_assumed") else "",
         "，已乘个人倍率 水 ×%g / 粮 ×%g" % (sp.get("water_factor"), sp.get("food_factor"))
@@ -410,7 +414,7 @@ def supply_section(r: Dict[str, Any], b: Dict[str, Any], cols: int = 1, compact:
     out = ""
     if sp:
         T = sp.get("totals") or {}
-        water_k = "饮水（全程行进）" if len(sp.get("days") or []) > 1 else "饮水（行进）"
+        water_k = "每人饮水（全程行进）" if len(sp.get("days") or []) > 1 else "每人饮水（行进）"
         if compact:  # A4: one line instead of two KPI boxes, keeps the brief within 2 pages
             out += '<p class="lead">%s %s L（含余量 %s L）· 食物 %s g（约 %s kcal，含应急 %s kcal）</p>' % (
                 water_k, T.get("water_l"), T.get("reserve_water_l"),
@@ -419,7 +423,7 @@ def supply_section(r: Dict[str, Any], b: Dict[str, Any], cols: int = 1, compact:
             out += '<div class="kpis supply">'
             out += '<div class="kpi"><span class="k">%s</span><b>%s L</b><span class="sub">含余量 %s L</span></div>' % (
                 water_k, T.get("water_l"), T.get("reserve_water_l"))
-            out += '<div class="kpi"><span class="k">食物</span><b>%s g</b><span class="sub">约 %s kcal，含应急 %s kcal</span></div>' % (
+            out += '<div class="kpi"><span class="k">每人食物</span><b>%s g</b><span class="sub">约 %s kcal，含应急 %s kcal</span></div>' % (
                 T.get("food_g"), T.get("food_kcal"), T.get("reserve_food_kcal"))
             out += "</div>"
         days = sp.get("days") or []
@@ -450,7 +454,7 @@ def supply_section(r: Dict[str, Any], b: Dict[str, Any], cols: int = 1, compact:
         rows = [(d["date"], d["supply_plan"]) for d in r.get("days", []) if d.get("supply_plan")]
         if not rows:
             return ""
-        out += '<table class="nodes"><tr><th class="l">日期</th><th>参考气温</th><th>水</th><th>食物</th></tr>'
+        out += '<table class="nodes"><tr><th class="l">日期</th><th>参考气温</th><th>每人水</th><th>每人食物</th></tr>'
         for ds, s in rows:
             T = s.get("totals") or {}
             out += "<tr><td class='l'>%s</td><td>%s°C</td><td>%s L</td><td>%s g</td></tr>" % (
@@ -680,6 +684,21 @@ def render_one(r: Dict[str, Any], b: Dict[str, Any], preset: str, pdf_path: str,
     return out
 
 
+def save_sources(analysis_path: str, brief_path: Optional[str], out_dir: str, stem: str) -> Dict[str, str]:
+    """Keep the analysis JSON and brief next to the PDF (<date>_<route>.analysis.json /
+    .brief.json), so a later session can read the previous run for post-hike calibration
+    and rerun comparison. Same name overwrites: one saved version per date and route."""
+    saved: Dict[str, str] = {}
+    for key, src in (("analysis_json", analysis_path), ("brief_json", brief_path)):
+        if not src:
+            continue
+        dst = os.path.join(out_dir, "%s.%s.json" % (stem, key.split("_")[0]))
+        if os.path.abspath(src) != os.path.abspath(dst):
+            shutil.copyfile(src, dst)
+        saved[key] = dst
+    return saved
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="把 analyze_route.py 的 JSON 渲染成 PDF 简报（Chrome headless）")
     ap.add_argument("analysis", help="analyze_route.py 输出的 JSON 文件")
@@ -717,6 +736,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         results.append(render_one(r, b, p, pdf_path, chrome, args.html_only))
 
     out: Dict[str, Any] = {"outputs": results}
+    try:
+        out["saved"] = save_sources(args.analysis, args.brief, args.out_dir, "%s_%s" % (date_s, name))
+    except OSError as exc:
+        warnings.append("分析 JSON / brief 未能保存到 %s：%s" % (args.out_dir, exc))
     if warnings:
         out["warnings"] = warnings
     failed = [x for x in results if x.get("error")]
